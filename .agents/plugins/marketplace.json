@@ -1,1 +1,23 @@
-{"name":"d-tool-set","plugins":[{"name":"d-tool-set","source":"./plugins/d-tool-set"}]}
+{
+  "name": "d-tool-set",
+  "interface": {
+    "displayName": "d-tool-set"
+  },
+  "plugins": [
+    {
+      "name": "d-tool-set",
+      "source": {
+        "source": "local",
+        "path": "./plugins/d-tool-set"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL",
+        "products": [
+          "CODEX"
+        ]
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
