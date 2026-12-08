@@ -1,14 +1,14 @@
 # d-tool-set
 
-computer use エージェントが動画編集作業中に音声の中身を確認するためのプラグインリポジトリ。選んだ区間だけをローカル文字起こしするスキルと、その背後で動く小さな CLI の契約をまとめる。
+computer use エージェントが動画編集作業中に音声の中身を確認するためのプラグインリポジトリ。選んだ区間だけをローカル文字起こしするスキルと、その背後で動く小さな CLI を用意する。
 
 computer use エージェントは画面（目）と GUI 操作（手）を持つが、音を聞けない。本リポジトリは素材全体を先に文字化せず、判断に必要な区間だけをその場で文字起こしして読めるようにする。
 
 ## 現在の状態
 
-現在は仕様とプラグインの骨組み段階である。
+現在はプラグインの骨組み段階である。
 
-- 最初のスキル `transcribe` の契約と手順を用意している。
+- 最初のスキル `transcribe` の手順を用意している。
 - スキルが呼ぶ CLI 本体（`tools/transcribe/`）は未実装である。
 - スキルとツールの名前は `transcribe` に決定済みで、未決は CLI の実装言語のみである。
 
@@ -16,9 +16,8 @@ computer use エージェントは画面（目）と GUI 操作（手）を持�
 
 本リポジトリを確認する際は、次の順で読むと判断しやすい。
 
-1. [SPEC.md](SPEC.md) で解決する問題、確定済みの設計判断と根拠、CLI 契約、未決事項を確認する。
-2. [plugins/d-tool-set/skills/transcribe/SKILL.md](plugins/d-tool-set/skills/transcribe/SKILL.md) でエージェントが実行する手順、ガードレール、返答形式を確認する。
-3. [plugins/d-tool-set/README.md](plugins/d-tool-set/README.md) と各マニフェスト（`.claude-plugin/marketplace.json`、`.agents/plugins/marketplace.json`、`plugins/d-tool-set/.claude-plugin/plugin.json`、`plugins/d-tool-set/.codex-plugin/plugin.json`）で配布設定を確認する。
+1. [plugins/d-tool-set/skills/transcribe/SKILL.md](plugins/d-tool-set/skills/transcribe/SKILL.md) でエージェントが実行する手順、ガードレール、返答形式を確認する。
+2. [plugins/d-tool-set/README.md](plugins/d-tool-set/README.md) と各マニフェスト（`.claude-plugin/marketplace.json`、`.agents/plugins/marketplace.json`、`plugins/d-tool-set/.claude-plugin/plugin.json`、`plugins/d-tool-set/.codex-plugin/plugin.json`）で配布設定を確認する。
 
 ## リポジトリ構成
 
@@ -28,7 +27,6 @@ computer use エージェントは画面（目）と GUI 操作（手）を持�
 .claude-plugin/marketplace.json          Claude Code 向け配布の入口
 .agents/plugins/marketplace.json         Codex 向け配布の入口
 README.md                                リポジトリ概要
-SPEC.md                                  仕様、設計判断、CLI 契約、未決事項
 plugins/d-tool-set/
   .claude-plugin/plugin.json             Claude Code 向けマニフェスト
   .codex-plugin/plugin.json              Codex 向けマニフェスト
