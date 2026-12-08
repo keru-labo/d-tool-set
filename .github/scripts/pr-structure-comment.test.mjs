@@ -6,24 +6,104 @@ import assert from 'node:assert/strict';
 
 import {
   COMMENT_MARKER,
-  buildBlobUrl,
   buildChangedFileMap,
-  buildChangedFiles,
+  buildDiffAnchor,
+  buildDiffUrl,
   buildFileTree,
   findExistingComment,
   normalizePullRequest,
   readEventContext,
-  renderChangedFilesList,
   renderCommentBody,
   renderFileTree,
   renderStackDiagram,
 } from './pr-structure-comment.mjs';
 
-const HEAD_SHA = 'c36df8ce9812dff1319080b22ef64bafd07ae47f338368a28036a9acc51d3150';
 const REPO = 'keru-labo/d-tool-set';
+const PR_URL = `https://github.com/${REPO}/pull/5`;
 
-test('buildFileTree and renderFileTree sort directories first in ASCII order and mark changed files only', () => {
-  const paths = [
+test('buildDiffAnchor and buildDiffUrl compute SHA-256 diff anchors and normalize slashes', () => {
+  assert.equal(
+    buildDiffAnchor('.github/scripts/pr-structure-comment.mjs'),
+    'diff-95c43ac115e54ff43e14ef3b408fe9bd3a028e26b27c83045753000e30c8d5ec',
+  );
+  assert.equal(
+    buildDiffAnchor('.github/scripts/pr-structure-comment.test.mjs'),
+    'diff-4025331f64966e180a6fcd1c49985836589df470948c7fb72b480f618a594d95',
+  );
+  assert.equal(
+    buildDiffAnchor('.github/workflows/pr-structure-comment.yml'),
+    'diff-e4b10ee2296ae6627b03dae68ec3c1a477f7e273c9609db4d263401792712a51',
+  );
+  assert.equal(
+    buildDiffAnchor('README.md'),
+    'diff-b335630551682c19a781afebcf4d07bf978fb1f8ac04c6bf87428ed5106870f5',
+  );
+  assert.equal(
+    buildDiffAnchor('///README.md'),
+    'diff-b335630551682c19a781afebcf4d07bf978fb1f8ac04c6bf87428ed5106870f5',
+  );
+  assert.equal(
+    buildDiffAnchor('日本語/説明.md'),
+    'diff-f94895effc1a96c9206d986c7d01a07353abb4c9814de44f62e2622ebf8dcdb5',
+  );
+
+  assert.equal(
+    buildDiffUrl(`${PR_URL}///`, '/README.md'),
+    `${PR_URL}/files#diff-b335630551682c19a781afebcf4d07bf978fb1f8ac04c6bf87428ed5106870f5`,
+  );
+  assert.equal(
+    buildDiffUrl('https://ghe.example.com/org/repo/pull/12/', '日本語/説明.md'),
+    'https://ghe.example.com/org/repo/pull/12/files#diff-f94895effc1a96c9206d986c7d01a07353abb4c9814de44f62e2622ebf8dcdb5',
+  );
+});
+
+test('buildChangedFileMap maps all 6 statuses including removed and renamed, filters invalid entries, and deduplicates with last entry winning', () => {
+  const prFiles = [
+    { filename: 'docs/added.md', status: 'added' },
+    { filename: 'README.md', status: 'added' },
+    { filename: 'README.md', status: 'modified' },
+    { filename: 'docs/new-name.md', previous_filename: 'docs/old-name.md', status: 'renamed' },
+    { filename: 'LICENSE', status: 'copied' },
+    { filename: 'assets/logo.bin', status: 'changed' },
+    { filename: 'obsolete.txt', status: 'removed' },
+    { filename: 'untouched.md', status: 'unchanged' },
+    { filename: '', status: 'added' },
+    { status: 'modified' },
+  ];
+
+  const changedFileMap = buildChangedFileMap(prFiles, PR_URL);
+
+  assert.deepEqual(changedFileMap.get('docs/added.md'), {
+    marker: '◀ [A]',
+    url: `${PR_URL}/files#diff-97e1d4a789a0ccce0baa4bc7d8fbab55397194ae03400ebff908b6617c44fb43`,
+  });
+  assert.deepEqual(changedFileMap.get('README.md'), {
+    marker: '◀ [M]',
+    url: `${PR_URL}/files#diff-b335630551682c19a781afebcf4d07bf978fb1f8ac04c6bf87428ed5106870f5`,
+  });
+  assert.deepEqual(changedFileMap.get('docs/new-name.md'), {
+    marker: '◀ [R]',
+    url: `${PR_URL}/files#diff-bff1c19bad455dd9c91268b8cc4ceda740b52f3748ebb58f4fb7885fee30cf91`,
+  });
+  assert.equal(changedFileMap.has('docs/old-name.md'), false);
+  assert.deepEqual(changedFileMap.get('LICENSE'), {
+    marker: '◀ [C]',
+    url: `${PR_URL}/files#diff-c693279643b8cd5d248172d9c22cb7cf4ed163a3c98c8a3f69c2717edd3eacb7`,
+  });
+  assert.deepEqual(changedFileMap.get('assets/logo.bin'), {
+    marker: '◀ [*]',
+    url: `${PR_URL}/files#diff-ed3274a5910c5629371fde83e208cc6abd1d3276a0307b5bf8cc86e3b7d336c4`,
+  });
+  assert.deepEqual(changedFileMap.get('obsolete.txt'), {
+    marker: '◀ [D]',
+    url: `${PR_URL}/files#diff-16f2028fa6bd0ba07bdcaea477215b45e8722088d609517a8b7aabe55cf99c12`,
+  });
+  assert.equal(changedFileMap.has('untouched.md'), false);
+  assert.equal(changedFileMap.size, 6);
+});
+
+test('buildFileTree and renderFileTree sort directories first in ASCII order and link changed and deleted files', () => {
+  const trackedFiles = [
     'README.md',
     'LICENSE',
     'plugins/d-tool-set/README.md',
@@ -34,19 +114,22 @@ test('buildFileTree and renderFileTree sort directories first in ASCII order and
     '.agents/plugins/marketplace.json',
   ];
 
-  const changedFileMap = buildChangedFileMap([
-    { filename: '.github/workflows/pr-structure-comment.yml', status: 'added' },
-    { filename: 'README.md', status: 'modified' },
-    { filename: 'plugins/d-tool-set/README.md', status: 'renamed' },
-    { filename: 'LICENSE', status: 'copied' },
-    { filename: 'deleted-file.txt', status: 'removed' },
-    { filename: 'plugins/d-tool-set/.claude-plugin/plugin.json', status: 'unchanged' },
-  ]);
+  const changedFileMap = buildChangedFileMap(
+    [
+      { filename: '.github/workflows/pr-structure-comment.yml', status: 'added' },
+      { filename: 'README.md', status: 'modified' },
+      { filename: 'plugins/d-tool-set/README.md', previous_filename: 'plugins/OLD.md', status: 'renamed' },
+      { filename: 'LICENSE', status: 'copied' },
+      { filename: 'deleted-file.txt', status: 'removed' },
+      { filename: 'plugins/d-tool-set/.claude-plugin/plugin.json', status: 'unchanged' },
+    ],
+    PR_URL,
+  );
 
-  assert.equal(changedFileMap.has('deleted-file.txt'), false);
-  assert.equal(changedFileMap.has('plugins/d-tool-set/.claude-plugin/plugin.json'), false);
-
-  const rendered = renderFileTree(buildFileTree(paths), changedFileMap);
+  const rendered = renderFileTree(
+    buildFileTree([...trackedFiles, ...changedFileMap.keys()]),
+    changedFileMap,
+  );
   const expected = [
     '.',
     '├── .agents/',
@@ -56,7 +139,7 @@ test('buildFileTree and renderFileTree sort directories first in ASCII order and
     '│   ├── scripts/',
     '│   │   └── pr-structure-comment.mjs',
     '│   └── workflows/',
-    '│       └── pr-structure-comment.yml ◀ [A]',
+    `│       └── <a href="${PR_URL}/files#diff-e4b10ee2296ae6627b03dae68ec3c1a477f7e273c9609db4d263401792712a51">pr-structure-comment.yml ◀ [A]</a>`,
     '├── plugins/',
     '│   └── d-tool-set/',
     '│       ├── .claude-plugin/',
@@ -64,13 +147,58 @@ test('buildFileTree and renderFileTree sort directories first in ASCII order and
     '│       ├── skills/',
     '│       │   └── transcribe/',
     '│       │       └── SKILL.md',
-    '│       └── README.md ◀ [R]',
-    '├── LICENSE ◀ [C]',
-    '└── README.md ◀ [M]',
+    `│       └── <a href="${PR_URL}/files#diff-d01ab38f6909999d6d4b1bcbe582adc75a97dd31d045e59f9604446f120a08be">README.md ◀ [R]</a>`,
+    `├── <a href="${PR_URL}/files#diff-c693279643b8cd5d248172d9c22cb7cf4ed163a3c98c8a3f69c2717edd3eacb7">LICENSE ◀ [C]</a>`,
+    `├── <a href="${PR_URL}/files#diff-b335630551682c19a781afebcf4d07bf978fb1f8ac04c6bf87428ed5106870f5">README.md ◀ [M]</a>`,
+    `└── <a href="${PR_URL}/files#diff-6801821fa85f845a3523b1e58f35c45bd26a9e726c7a140c455f79eb4a793dbc">deleted-file.txt ◀ [D]</a>`,
   ].join('\n');
 
   assert.equal(rendered, expected);
-  assert.equal(rendered.includes('deleted-file.txt'), false);
+});
+
+test('renderFileTree HTML-escapes special characters in directory names and changed and unchanged filenames', () => {
+  const paths = [
+    `dir<a&b>/file"'<.txt`,
+    `dir<a&b>/plain>&'".txt`,
+  ];
+  const changedFileMap = buildChangedFileMap(
+    [{ filename: `dir<a&b>/file"'<.txt`, status: 'modified' }],
+    `${PR_URL}?a=1&b="2"`,
+  );
+
+  const rendered = renderFileTree(buildFileTree(paths), changedFileMap);
+  const expected = [
+    '.',
+    '└── dir&lt;a&amp;b&gt;/',
+    `    ├── <a href="${PR_URL}?a=1&amp;b=&quot;2&quot;/files#diff-d89ee78b2425e5255ea6a3f6e988a4b76bb9a7d3626cf1d98f2c48c699a1d186">file&quot;&#39;&lt;.txt ◀ [M]</a>`,
+    '    └── plain&gt;&amp;&#39;&quot;.txt',
+  ].join('\n');
+
+  assert.equal(rendered, expected);
+});
+
+test('buildFileTree and renderFileTree allow a removed file and a directory with the same name to coexist', () => {
+  const trackedFiles = ['conflict/child.txt'];
+  const changedFileMap = buildChangedFileMap(
+    [
+      { filename: 'conflict', status: 'removed' },
+      { filename: 'conflict/child.txt', status: 'added' },
+    ],
+    PR_URL,
+  );
+
+  const rendered = renderFileTree(
+    buildFileTree([...trackedFiles, ...changedFileMap.keys()]),
+    changedFileMap,
+  );
+  const expected = [
+    '.',
+    '├── conflict/',
+    `│   └── <a href="${PR_URL}/files#diff-042b7d4565a06d324c40226975a6846d5d8b25861e464660fce049247aac7adc">child.txt ◀ [A]</a>`,
+    `└── <a href="${PR_URL}/files#diff-fa9e1d22205ad852b0dc9509ec4e31644e88742c4dfce93c08f011fee1cd8a1a">conflict ◀ [D]</a>`,
+  ].join('\n');
+
+  assert.equal(rendered, expected);
 });
 
 test('renderStackDiagram renders a single linear PR stack inline', () => {
@@ -147,13 +275,18 @@ test('renderStackDiagram handles cycles without infinite recursion or dropping P
   );
 });
 
-test('renderCommentBody starts with hidden marker, updates legend, and includes changed files section only when non-empty', () => {
-  const withoutChangedFiles = renderCommentBody({
+test('renderCommentBody starts with hidden marker, wraps tree in pre/code, keeps stack and legend, and omits changed files section', () => {
+  const treeHtml = [
+    '.',
+    `└── <a href="${PR_URL}/files#diff-b335630551682c19a781afebcf4d07bf978fb1f8ac04c6bf87428ed5106870f5">README.md ◀ [M]</a>`,
+  ].join('\n');
+
+  const body = renderCommentBody({
     stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
-    treeText: '.\n└── README.md ◀ [M]',
+    treeHtml,
   });
 
-  const expectedWithout = [
+  const expected = [
     COMMENT_MARKER,
     '',
     '## PR スタック',
@@ -164,29 +297,15 @@ test('renderCommentBody starts with hidden marker, updates legend, and includes 
     '',
     '## リポジトリ構成',
     '',
-    '```text',
-    '.',
-    '└── README.md ◀ [M]',
-    '```',
+    `<pre><code>${treeHtml}`,
+    '</code></pre>',
     '',
     '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー / [D] 削除',
   ].join('\n');
 
-  assert.equal(withoutChangedFiles, expectedWithout);
-  assert.equal(withoutChangedFiles.startsWith(`${COMMENT_MARKER}\n`), true);
-  assert.equal(withoutChangedFiles.includes('## 変更ファイル'), false);
-
-  const changedFilesText = `- \`[M]\` [\`README.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/README.md)`;
-  const withChangedFiles = renderCommentBody({
-    stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
-    treeText: '.\n└── README.md ◀ [M]',
-    changedFilesText,
-  });
-
-  assert.equal(
-    withChangedFiles,
-    `${expectedWithout}\n\n## 変更ファイル\n\n${changedFilesText}`,
-  );
+  assert.equal(body, expected);
+  assert.equal(body.startsWith(`${COMMENT_MARKER}\n`), true);
+  assert.equal(body.includes('## 変更ファイル'), false);
 });
 
 test('findExistingComment locates matching comment, prefers github-actions[bot], and returns null when absent', () => {
@@ -230,130 +349,20 @@ test('normalizePullRequest keeps branch ref for same-repo PRs and qualifies fork
   );
 });
 
-test('buildChangedFiles and renderChangedFilesList link existing files, render removed as plain text, and exclude unchanged', () => {
-  const prFiles = [
-    { filename: 'docs/added.md', status: 'added' },
-    { filename: 'README.md', status: 'modified' },
-    { filename: 'docs/new-name.md', previous_filename: 'docs/old-name.md', status: 'renamed' },
-    { filename: 'docs/renamed-without-prev.md', status: 'renamed' },
-    { filename: 'LICENSE', status: 'copied' },
-    { filename: 'assets/logo.bin', status: 'changed' },
-    { filename: 'obsolete.txt', status: 'removed' },
-    { filename: 'untouched.md', status: 'unchanged' },
-    { filename: '', status: 'added' },
-  ];
-
-  const changedFiles = buildChangedFiles(prFiles);
-  const rendered = renderChangedFilesList(changedFiles, {
-    repository: REPO,
-    headSha: HEAD_SHA,
-  });
-
-  const expected = [
-    `- \`[C]\` [\`LICENSE\`](https://github.com/${REPO}/blob/${HEAD_SHA}/LICENSE)`,
-    `- \`[M]\` [\`README.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/README.md)`,
-    `- \`[*]\` [\`assets/logo.bin\`](https://github.com/${REPO}/blob/${HEAD_SHA}/assets/logo.bin)`,
-    `- \`[A]\` [\`docs/added.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/docs/added.md)`,
-    `- \`[R]\` \`docs/old-name.md\` → [\`docs/new-name.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/docs/new-name.md)`,
-    `- \`[R]\` [\`docs/renamed-without-prev.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/docs/renamed-without-prev.md)`,
-    '- `[D]` `obsolete.txt`',
-  ].join('\n');
-
-  assert.equal(rendered, expected);
-  assert.equal(rendered.includes('untouched.md'), false);
-  assert.equal(rendered.includes(`blob/${HEAD_SHA}/obsolete.txt`), false);
-  assert.equal(buildChangedFileMap(prFiles).has('obsolete.txt'), false);
-  assert.equal(buildChangedFileMap(prFiles).has('untouched.md'), false);
-});
-
-test('renderChangedFilesList returns empty string when there are no changed files', () => {
-  assert.equal(renderChangedFilesList([], { repository: REPO, headSha: HEAD_SHA }), '');
-});
-
-test('buildBlobUrl and renderChangedFilesList safely encode special path characters and backticks', () => {
-  const customUrl = buildBlobUrl({
-    serverUrl: 'https://ghe.example.com///',
-    repository: REPO,
-    headSha: HEAD_SHA,
-    filePath: '/docs/my file (v1) #2 100%/日本語/`note`.md',
-  });
-  assert.equal(
-    customUrl,
-    `https://ghe.example.com/${REPO}/blob/${HEAD_SHA}/docs/my%20file%20%28v1%29%20%232%20100%25/%E6%97%A5%E6%9C%AC%E8%AA%9E/%60note%60.md`,
-  );
-
-  const changedFiles = buildChangedFiles([
-    { filename: 'docs/my file (v1) #2 100%.md', status: 'added' },
-    { filename: '日本語/説明.md', status: 'modified' },
-    { filename: 'notes/a`b.md', status: 'modified' },
-    { filename: '`edge`.md', status: 'added' },
-    { filename: 'old `a`.md', status: 'removed' },
-  ]);
-
-  const rendered = renderChangedFilesList(changedFiles, {
-    repository: REPO,
-    headSha: HEAD_SHA,
-  });
-
-  const expected = [
-    `- \`[A]\` [\`\` \`edge\`.md \`\`](https://github.com/${REPO}/blob/${HEAD_SHA}/%60edge%60.md)`,
-    `- \`[A]\` [\`docs/my file (v1) #2 100%.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/docs/my%20file%20%28v1%29%20%232%20100%25.md)`,
-    `- \`[M]\` [\`\`notes/a\`b.md\`\`](https://github.com/${REPO}/blob/${HEAD_SHA}/notes/a%60b.md)`,
-    '- `[D]` ``old `a`.md``',
-    `- \`[M]\` [\`日本語/説明.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/%E6%97%A5%E6%9C%AC%E8%AA%9E/%E8%AA%AC%E6%98%8E.md)`,
-  ].join('\n');
-
-  assert.equal(rendered, expected);
-});
-
-test('buildChangedFiles sorts deterministically regardless of input order and deduplicates with last entry winning', () => {
-  const firstOrder = [
-    { filename: 'z.md', status: 'added' },
-    { filename: 'a.md', status: 'added' },
-    { filename: 'm.md', status: 'modified' },
-    { filename: 'a.md', status: 'modified' },
-  ];
-  const reversedOrder = [
-    { filename: 'm.md', status: 'modified' },
-    { filename: 'a.md', status: 'added' },
-    { filename: 'z.md', status: 'added' },
-    { filename: 'a.md', status: 'modified' },
-  ];
-
-  const firstList = renderChangedFilesList(buildChangedFiles(firstOrder), {
-    repository: REPO,
-    headSha: HEAD_SHA,
-  });
-  const secondList = renderChangedFilesList(buildChangedFiles(reversedOrder), {
-    repository: REPO,
-    headSha: HEAD_SHA,
-  });
-
-  assert.equal(firstList, secondList);
-  assert.equal(
-    firstList,
-    [
-      `- \`[M]\` [\`a.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/a.md)`,
-      `- \`[M]\` [\`m.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/m.md)`,
-      `- \`[A]\` [\`z.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/z.md)`,
-    ].join('\n'),
-  );
-});
-
-test('readEventContext extracts headSha and throws when pull_request.head.sha is missing or empty', (t) => {
+test('readEventContext extracts pr.html_url, falls back to serverUrl when missing or blank, and validates required fields', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pr-structure-comment-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  const validPath = join(dir, 'valid.json');
+  const withHtmlUrlPath = join(dir, 'with-html-url.json');
   writeFileSync(
-    validPath,
+    withHtmlUrlPath,
     JSON.stringify({
       pull_request: {
         number: 5,
+        html_url: `  ${PR_URL}  `,
         base: { ref: 'skill' },
         head: {
           ref: 'pr-diagram-workflow',
-          sha: HEAD_SHA,
           label: 'keru-labo:pr-diagram-workflow',
           repo: { full_name: REPO },
         },
@@ -362,35 +371,92 @@ test('readEventContext extracts headSha and throws when pull_request.head.sha is
     }),
   );
 
-  assert.deepEqual(readEventContext(validPath, REPO), {
+  assert.deepEqual(readEventContext(withHtmlUrlPath, REPO), {
     currentPr: { number: 5, head: 'pr-diagram-workflow', base: 'skill' },
-    headSha: HEAD_SHA,
+    prUrl: PR_URL,
     defaultBranch: 'main',
   });
 
-  const missingShaPath = join(dir, 'missing-sha.json');
+  const withoutHtmlUrlPath = join(dir, 'without-html-url.json');
   writeFileSync(
-    missingShaPath,
+    withoutHtmlUrlPath,
     JSON.stringify({
       pull_request: {
         number: 5,
+        base: { ref: 'skill' },
+        head: {
+          ref: 'pr-diagram-workflow',
+          label: 'keru-labo:pr-diagram-workflow',
+          repo: { full_name: REPO },
+        },
+      },
+    }),
+  );
+
+  assert.deepEqual(readEventContext(withoutHtmlUrlPath, REPO, 'https://ghe.example.com///'), {
+    currentPr: { number: 5, head: 'pr-diagram-workflow', base: 'skill' },
+    prUrl: `https://ghe.example.com/${REPO}/pull/5`,
+    defaultBranch: 'main',
+  });
+
+  const blankHtmlUrlPath = join(dir, 'blank-html-url.json');
+  writeFileSync(
+    blankHtmlUrlPath,
+    JSON.stringify({
+      pull_request: {
+        number: 5,
+        html_url: '   ',
+        base: { ref: 'skill' },
+        head: {
+          ref: 'pr-diagram-workflow',
+          label: 'keru-labo:pr-diagram-workflow',
+          repo: { full_name: REPO },
+        },
+      },
+    }),
+  );
+
+  assert.deepEqual(readEventContext(blankHtmlUrlPath, REPO), {
+    currentPr: { number: 5, head: 'pr-diagram-workflow', base: 'skill' },
+    prUrl: PR_URL,
+    defaultBranch: 'main',
+  });
+
+  const missingHeadRefPath = join(dir, 'missing-head-ref.json');
+  writeFileSync(
+    missingHeadRefPath,
+    JSON.stringify({
+      pull_request: {
+        number: 5,
+        base: { ref: 'skill' },
+        head: {},
+      },
+    }),
+  );
+  assert.throws(() => readEventContext(missingHeadRefPath, REPO), Error);
+
+  const missingBaseRefPath = join(dir, 'missing-base-ref.json');
+  writeFileSync(
+    missingBaseRefPath,
+    JSON.stringify({
+      pull_request: {
+        number: 5,
+        base: {},
+        head: { ref: 'pr-diagram-workflow' },
+      },
+    }),
+  );
+  assert.throws(() => readEventContext(missingBaseRefPath, REPO), Error);
+
+  const missingNumberPath = join(dir, 'missing-number.json');
+  writeFileSync(
+    missingNumberPath,
+    JSON.stringify({
+      pull_request: {
         base: { ref: 'skill' },
         head: { ref: 'pr-diagram-workflow' },
       },
     }),
   );
-  assert.throws(() => readEventContext(missingShaPath, REPO), Error);
-
-  const emptyShaPath = join(dir, 'empty-sha.json');
-  writeFileSync(
-    emptyShaPath,
-    JSON.stringify({
-      pull_request: {
-        number: 5,
-        base: { ref: 'skill' },
-        head: { ref: 'pr-diagram-workflow', sha: '   ' },
-      },
-    }),
-  );
-  assert.throws(() => readEventContext(emptyShaPath, REPO), Error);
+  assert.throws(() => readEventContext(missingNumberPath, REPO), Error);
 });

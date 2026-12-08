@@ -1,25 +1,30 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export const COMMENT_MARKER = '<!-- pr-structure-diagram -->';
 
-export const FILE_STATUS_META = Object.freeze({
-  added: Object.freeze({ code: '[A]', linkable: true }),
-  modified: Object.freeze({ code: '[M]', linkable: true }),
-  renamed: Object.freeze({ code: '[R]', linkable: true }),
-  copied: Object.freeze({ code: '[C]', linkable: true }),
-  changed: Object.freeze({ code: '[*]', linkable: true }),
-  removed: Object.freeze({ code: '[D]', linkable: false }),
+export const CHANGE_MARKER_BY_STATUS = Object.freeze({
+  added: '◀ [A]',
+  modified: '◀ [M]',
+  renamed: '◀ [R]',
+  copied: '◀ [C]',
+  changed: '◀ [*]',
+  removed: '◀ [D]',
 });
 
-export const CHANGE_MARKER_BY_STATUS = Object.freeze(
-  Object.fromEntries(
-    Object.entries(FILE_STATUS_META)
-      .filter(([, meta]) => meta.linkable)
-      .map(([status, meta]) => [status, `◀ ${meta.code}`]),
-  ),
-);
+const HTML_ESCAPE_MAP = Object.freeze({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+});
+
+function escapeHtml(value) {
+  return value.replace(/[&<>"']/g, (char) => HTML_ESCAPE_MAP[char]);
+}
 
 function compareCodePoint(a, b) {
   if (a < b) {
@@ -40,82 +45,29 @@ function sortTreeNodes(nodes) {
   });
 }
 
-export function buildChangedFiles(prFiles) {
-  const byFilename = new Map();
+export function buildDiffAnchor(filePath) {
+  const normalizedPath = filePath.replace(/^\/+/, '');
+  const digest = createHash('sha256').update(normalizedPath, 'utf8').digest('hex');
+  return `diff-${digest}`;
+}
+
+export function buildDiffUrl(prUrl, filePath) {
+  const cleanPrUrl = prUrl.replace(/\/+$/, '');
+  return `${cleanPrUrl}/files#${buildDiffAnchor(filePath)}`;
+}
+
+export function buildChangedFileMap(prFiles, prUrl) {
+  const changed = new Map();
   for (const file of prFiles) {
-    if (!file?.filename || !Object.hasOwn(FILE_STATUS_META, file.status)) {
+    if (!file?.filename || !Object.hasOwn(CHANGE_MARKER_BY_STATUS, file.status)) {
       continue;
     }
-    const meta = FILE_STATUS_META[file.status];
-    byFilename.set(file.filename, {
-      filename: file.filename,
-      status: file.status,
-      code: meta.code,
-      linkable: meta.linkable,
-      previousFilename: file.previous_filename || null,
+    changed.set(file.filename, {
+      marker: CHANGE_MARKER_BY_STATUS[file.status],
+      url: buildDiffUrl(prUrl, file.filename),
     });
   }
-  return [...byFilename.values()].sort((a, b) => compareCodePoint(a.filename, b.filename));
-}
-
-export function buildChangedFileMap(prFiles) {
-  const changed = new Map();
-  for (const file of buildChangedFiles(prFiles)) {
-    if (file.linkable) {
-      changed.set(file.filename, CHANGE_MARKER_BY_STATUS[file.status]);
-    }
-  }
   return changed;
-}
-
-export function buildBlobUrl({ serverUrl = 'https://github.com', repository, headSha, filePath }) {
-  const cleanServerUrl = serverUrl.replace(/\/+$/, '');
-  const encodedPath = filePath
-    .split('/')
-    .filter(Boolean)
-    .map((segment) => encodeURIComponent(segment).replaceAll('(', '%28').replaceAll(')', '%29'))
-    .join('/');
-  return `${cleanServerUrl}/${repository}/blob/${headSha}/${encodedPath}`;
-}
-
-function formatInlineCode(text) {
-  const matches = text.match(/`+/g);
-  const maxTicks = matches ? Math.max(...matches.map((run) => run.length)) : 0;
-  const fence = '`'.repeat(maxTicks + 1);
-  const needsPadding =
-    text.startsWith('`') ||
-    text.endsWith('`') ||
-    (text.startsWith(' ') && text.endsWith(' ') && text.trim().length > 0);
-  return needsPadding ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
-}
-
-export function renderChangedFilesList(
-  changedFiles,
-  { serverUrl = 'https://github.com', repository, headSha } = {},
-) {
-  if (changedFiles.length === 0) {
-    return '';
-  }
-
-  return changedFiles
-    .map((entry) => {
-      const codeBadge = `\`${entry.code}\``;
-      if (!entry.linkable) {
-        return `- ${codeBadge} ${formatInlineCode(entry.filename)}`;
-      }
-      const url = buildBlobUrl({
-        serverUrl,
-        repository,
-        headSha,
-        filePath: entry.filename,
-      });
-      const linkedName = `[${formatInlineCode(entry.filename)}](${url})`;
-      if (entry.status === 'renamed' && entry.previousFilename) {
-        return `- ${codeBadge} ${formatInlineCode(entry.previousFilename)} → ${linkedName}`;
-      }
-      return `- ${codeBadge} ${linkedName}`;
-    })
-    .join('\n');
 }
 
 export function buildFileTree(paths) {
@@ -134,19 +86,23 @@ export function buildFileTree(paths) {
       const nodePath = current.path ? `${current.path}/${segment}` : segment;
 
       if (!isLast) {
-        let next = current.children.get(segment);
+        const dirKey = `dir:${segment}`;
+        let next = current.children.get(dirKey);
         if (!next) {
           next = { name: segment, path: nodePath, kind: 'dir', children: new Map() };
-          current.children.set(segment, next);
+          current.children.set(dirKey, next);
         }
         current = next;
-      } else if (!current.children.has(segment)) {
-        current.children.set(segment, {
-          name: segment,
-          path: nodePath,
-          kind: 'file',
-          children: new Map(),
-        });
+      } else {
+        const fileKey = `file:${segment}`;
+        if (!current.children.has(fileKey)) {
+          current.children.set(fileKey, {
+            name: segment,
+            path: nodePath,
+            kind: 'file',
+            children: new Map(),
+          });
+        }
       }
     }
   }
@@ -155,7 +111,7 @@ export function buildFileTree(paths) {
 }
 
 export function renderFileTree(root, changedFileMap = new Map()) {
-  const lines = [root.name];
+  const lines = [escapeHtml(root.name)];
 
   function visit(dir, prefix) {
     const entries = sortTreeNodes(dir.children.values());
@@ -163,9 +119,15 @@ export function renderFileTree(root, changedFileMap = new Map()) {
       const entry = entries[i];
       const isLast = i === entries.length - 1;
       const connector = isLast ? '└── ' : '├── ';
-      const label = entry.kind === 'dir' ? `${entry.name}/` : entry.name;
-      const marker = entry.kind === 'file' ? changedFileMap.get(entry.path) : undefined;
-      lines.push(`${prefix}${connector}${label}${marker ? ` ${marker}` : ''}`);
+      const change = entry.kind === 'file' ? changedFileMap.get(entry.path) : undefined;
+      if (change) {
+        lines.push(
+          `${prefix}${connector}<a href="${escapeHtml(change.url)}">${escapeHtml(entry.name)} ${escapeHtml(change.marker)}</a>`,
+        );
+      } else {
+        const label = entry.kind === 'dir' ? `${entry.name}/` : entry.name;
+        lines.push(`${prefix}${connector}${escapeHtml(label)}`);
+      }
       if (entry.kind === 'dir') {
         visit(entry, `${prefix}${isLast ? '    ' : '│   '}`);
       }
@@ -319,8 +281,8 @@ export function renderStackDiagram(openPrs, currentPrNumber, defaultBranch = 'ma
   return blocks.join('\n\n');
 }
 
-export function renderCommentBody({ treeText, stackText, changedFilesText = '' }) {
-  const lines = [
+export function renderCommentBody({ treeHtml, stackText }) {
+  return [
     COMMENT_MARKER,
     '',
     '## PR スタック',
@@ -331,18 +293,11 @@ export function renderCommentBody({ treeText, stackText, changedFilesText = '' }
     '',
     '## リポジトリ構成',
     '',
-    '```text',
-    treeText,
-    '```',
+    `<pre><code>${treeHtml}`,
+    '</code></pre>',
     '',
     '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー / [D] 削除',
-  ];
-
-  if (changedFilesText) {
-    lines.push('', '## 変更ファイル', '', changedFilesText);
-  }
-
-  return lines.join('\n');
+  ].join('\n');
 }
 
 export function findExistingComment(comments, marker = COMMENT_MARKER) {
@@ -377,22 +332,19 @@ export function normalizePullRequest(pr, repository) {
   };
 }
 
-export function readEventContext(eventPath, repository) {
+export function readEventContext(eventPath, repository, serverUrl = 'https://github.com') {
   const event = JSON.parse(readFileSync(eventPath, 'utf8'));
   const pr = event?.pull_request;
-  if (
-    !pr ||
-    typeof pr.number !== 'number' ||
-    !pr.head?.ref ||
-    typeof pr.head?.sha !== 'string' ||
-    !pr.head.sha.trim() ||
-    !pr.base?.ref
-  ) {
+  if (!pr || typeof pr.number !== 'number' || !pr.head?.ref || !pr.base?.ref) {
     throw new Error(`Invalid pull_request payload in ${eventPath}`);
   }
+  const prUrl =
+    typeof pr.html_url === 'string' && pr.html_url.trim()
+      ? pr.html_url.trim()
+      : `${serverUrl.replace(/\/+$/, '')}/${repository}/pull/${pr.number}`;
   return {
     currentPr: normalizePullRequest(pr, repository),
-    headSha: pr.head.sha,
+    prUrl,
     defaultBranch: event?.repository?.default_branch || 'main',
   };
 }
@@ -466,7 +418,7 @@ async function main() {
   const apiUrl = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
   const serverUrl = (process.env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '');
 
-  const { currentPr, headSha, defaultBranch } = readEventContext(eventPath, repository);
+  const { currentPr, prUrl, defaultBranch } = readEventContext(eventPath, repository, serverUrl);
   const trackedFiles = readTrackedFiles();
 
   const [rawPrFiles, rawOpenPrs, rawComments] = await Promise.all([
@@ -486,16 +438,13 @@ async function main() {
     openPrs.push(currentPr);
   }
 
-  const changedFiles = buildChangedFiles(rawPrFiles);
-  const changedFileMap = buildChangedFileMap(rawPrFiles);
-  const treeText = renderFileTree(buildFileTree(trackedFiles), changedFileMap);
+  const changedFileMap = buildChangedFileMap(rawPrFiles, prUrl);
+  const treeHtml = renderFileTree(
+    buildFileTree([...trackedFiles, ...changedFileMap.keys()]),
+    changedFileMap,
+  );
   const stackText = renderStackDiagram(openPrs, currentPr.number, defaultBranch);
-  const changedFilesText = renderChangedFilesList(changedFiles, {
-    serverUrl,
-    repository,
-    headSha,
-  });
-  const body = renderCommentBody({ treeText, stackText, changedFilesText });
+  const body = renderCommentBody({ treeHtml, stackText });
 
   const existing = findExistingComment(rawComments, COMMENT_MARKER);
   if (existing && existing.body === body) {
