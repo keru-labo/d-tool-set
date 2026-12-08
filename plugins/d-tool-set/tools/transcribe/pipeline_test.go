@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -174,13 +176,7 @@ func TestReadWAVDuration(t *testing.T) {
 
 func TestWithLibraryPath(t *testing.T) {
 	env1 := withLibraryPath([]string{"PATH=/usr/bin"}, "/opt/whisper/bin")
-	found := false
-	for _, kv := range env1 {
-		if kv == "LD_LIBRARY_PATH=/opt/whisper/bin" {
-			found = true
-		}
-	}
-	if !found {
+	if !slices.Contains(env1, "LD_LIBRARY_PATH=/opt/whisper/bin") {
 		t.Errorf("expected LD_LIBRARY_PATH to be added, got %v", env1)
 	}
 
@@ -192,20 +188,21 @@ func TestWithLibraryPath(t *testing.T) {
 
 func writeFakeWhisperScript(t *testing.T, dir, countFile string, exitCode int) string {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", dir, err)
-	}
-	scriptPath := filepath.Join(dir, "fake-whisper-cli")
-	script := `#!/bin/sh
-set -eu
-count_file="` + countFile + `"
+	var countBlock string
+	if countFile != "" {
+		countBlock = fmt.Sprintf(`count_file=%q
 count=0
 if [ -f "$count_file" ]; then
   count=$(cat "$count_file")
 fi
 count=$((count + 1))
-printf '%s' "$count" > "$count_file"
-
+printf '%%s' "$count" > "$count_file"
+`, countFile)
+	}
+	scriptPath := filepath.Join(dir, "fake-whisper-cli")
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+%s
 echo "noisy whisper stdout must never leak"
 echo "noisy whisper stderr" >&2
 
@@ -220,15 +217,15 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-if [ "` + strconv.Itoa(exitCode) + `" -ne 0 ]; then
+if [ %d -ne 0 ]; then
   echo "simulated whisper failure" >&2
-  exit ` + strconv.Itoa(exitCode) + `
+  exit %d
 fi
 
 cat > "${out_prefix}.json" <<'EOF'
 {"transcription":[{"offsets":{"from":0,"to":380},"text":" 言いた"},{"offsets":{"from":380,"to":1200},"text":"かった"}]}
 EOF
-`
+`, countBlock, exitCode, exitCode)
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake whisper script: %v", err)
 	}
@@ -248,6 +245,54 @@ func readCount(t *testing.T, countFile string) int {
 	return n
 }
 
+func assertFFmpegArgs(t *testing.T, argsLog string, wantPrefix []string) {
+	t.Helper()
+	data, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read ffmpeg args log: %v", err)
+	}
+	got := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(got) != len(wantPrefix)+1 || !slices.Equal(got[:len(wantPrefix)], wantPrefix) {
+		t.Errorf("ffmpeg args = %q, want prefix %q + output path", got, wantPrefix)
+	}
+}
+
+func mustRunCLI(t *testing.T, args []string) string {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	if code := run(args, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("run(%v) failed (code %d): %s", args, code, stderr.String())
+	}
+	return stdout.String()
+}
+
+type pipelineFixture struct {
+	dir       string
+	media     string
+	model     string
+	whisper   string
+	countFile string
+}
+
+func newPipelineFixture(t *testing.T, whisperExit int, trackCount bool) pipelineFixture {
+	t.Helper()
+	dir := t.TempDir()
+	media := filepath.Join(dir, "sample.wav")
+	writeTestWAV(t, media, 16000, 16000*3)
+	model := createDummyFile(t, dir, "ggml-test.bin")
+	var countFile string
+	if trackCount {
+		countFile = filepath.Join(dir, "count.txt")
+	}
+	return pipelineFixture{
+		dir:       dir,
+		media:     media,
+		model:     model,
+		whisper:   writeFakeWhisperScript(t, dir, countFile, whisperExit),
+		countFile: countFile,
+	}
+}
+
 func TestPipelineWithFakeFFmpegVerifiesExactArgs(t *testing.T) {
 	dir := t.TempDir()
 	media := filepath.Join(dir, "input.wav")
@@ -255,59 +300,43 @@ func TestPipelineWithFakeFFmpegVerifiesExactArgs(t *testing.T) {
 	model := createDummyFile(t, dir, "model.bin")
 	cacheDir := filepath.Join(dir, "cache")
 	argsLog := filepath.Join(dir, "ffmpeg-args.txt")
-	countFile := filepath.Join(dir, "whisper-count.txt")
 	templateWAV := filepath.Join(dir, "template-2s.wav")
 	writeTestWAV(t, templateWAV, 16000, 16000*2)
 
 	fakeFFmpeg := filepath.Join(dir, "fake-ffmpeg")
-	ffmpegScript := `#!/bin/sh
+	ffmpegScript := fmt.Sprintf(`#!/bin/sh
 set -eu
-printf '%s\n' "$@" > "` + argsLog + `"
+printf '%%s\n' "$@" > %q
 last=""
 for arg in "$@"; do
   last="$arg"
 done
-cp "` + templateWAV + `" "$last"
+cp %q "$last"
 echo "ffmpeg stdout noise"
-`
+`, argsLog, templateWAV)
 	if err := os.WriteFile(fakeFFmpeg, []byte(ffmpegScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeWhisper := writeFakeWhisperScript(t, dir, countFile, 0)
+	fakeWhisper := writeFakeWhisperScript(t, dir, "", 0)
+	deps := ExecDeps{FFmpegBin: fakeFFmpeg}
 
 	var stdout, stderr bytes.Buffer
 	code := runWithDeps(
 		context.Background(),
 		[]string{media, "--start", "10", "--end", "15", "--model", model, "--whisper-cli", fakeWhisper, "--cache-dir", cacheDir},
-		func(string) string { return "" },
-		ExecDeps{FFmpegBin: fakeFFmpeg},
-		&stdout,
-		&stderr,
+		nil, deps, &stdout, &stderr,
 	)
 	if code != 0 {
 		t.Fatalf("runWithDeps failed (code %d): %s", code, stderr.String())
 	}
 
-	loggedArgsBytes, err := os.ReadFile(argsLog)
-	if err != nil {
-		t.Fatalf("read ffmpeg args log: %v", err)
-	}
-	gotArgs := strings.Split(strings.TrimSpace(string(loggedArgsBytes)), "\n")
-	wantPrefix := []string{
+	assertFFmpegArgs(t, argsLog, []string{
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-ss", "10",
 		"-i", media,
 		"-t", "5",
 		"-vn", "-sn", "-dn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
-	}
-	if len(gotArgs) != len(wantPrefix)+1 {
-		t.Fatalf("ffmpeg args = %q, want %d args", gotArgs, len(wantPrefix)+1)
-	}
-	for i, w := range wantPrefix {
-		if gotArgs[i] != w {
-			t.Errorf("ffmpeg arg[%d] = %q, want %q (all: %q)", i, gotArgs[i], w, gotArgs)
-		}
-	}
+	})
 
 	var res Result
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
@@ -323,36 +352,21 @@ echo "ffmpeg stdout noise"
 		t.Errorf("Text = %q, want %q", res.Text, "言いたかった")
 	}
 
-	var stdout2, stderr2 bytes.Buffer
+	stdout.Reset()
+	stderr.Reset()
 	code = runWithDeps(
 		context.Background(),
 		[]string{media, "--model", model, "--whisper-cli", fakeWhisper, "--cache-dir", cacheDir},
-		func(string) string { return "" },
-		ExecDeps{FFmpegBin: fakeFFmpeg},
-		&stdout2,
-		&stderr2,
+		nil, deps, &stdout, &stderr,
 	)
 	if code != 0 {
-		t.Fatalf("default range runWithDeps failed (code %d): %s", code, stderr2.String())
+		t.Fatalf("default range runWithDeps failed (code %d): %s", code, stderr.String())
 	}
-	loggedDefaultBytes, err := os.ReadFile(argsLog)
-	if err != nil {
-		t.Fatalf("read default ffmpeg args log: %v", err)
-	}
-	gotDefaultArgs := strings.Split(strings.TrimSpace(string(loggedDefaultBytes)), "\n")
-	wantDefaultPrefix := []string{
+	assertFFmpegArgs(t, argsLog, []string{
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-i", media,
 		"-vn", "-sn", "-dn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
-	}
-	if len(gotDefaultArgs) != len(wantDefaultPrefix)+1 {
-		t.Fatalf("default ffmpeg args = %q, want %d args", gotDefaultArgs, len(wantDefaultPrefix)+1)
-	}
-	for i, w := range wantDefaultPrefix {
-		if gotDefaultArgs[i] != w {
-			t.Errorf("default ffmpeg arg[%d] = %q, want %q", i, gotDefaultArgs[i], w)
-		}
-	}
+	})
 }
 
 func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
@@ -361,106 +375,75 @@ func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
 	}
 
 	t.Run("cache_lifecycle", func(t *testing.T) {
-		dir := t.TempDir()
-		media := filepath.Join(dir, "sample.wav")
-		writeTestWAV(t, media, 16000, 16000*3)
-		model := createDummyFile(t, dir, "ggml-test.bin")
-		cacheDir := filepath.Join(dir, "cache")
-		countFile := filepath.Join(dir, "count.txt")
-		fakeWhisper := writeFakeWhisperScript(t, dir, countFile, 0)
-
+		fx := newPipelineFixture(t, 0, true)
 		baseArgs := []string{
-			media,
+			fx.media,
 			"--start", "1",
 			"--end", "2.5",
-			"--model", model,
-			"--whisper-cli", fakeWhisper,
-			"--cache-dir", cacheDir,
+			"--model", fx.model,
+			"--whisper-cli", fx.whisper,
+			"--cache-dir", filepath.Join(fx.dir, "cache"),
 		}
 
-		var out1, err1 bytes.Buffer
-		if code := run(baseArgs, func(string) string { return "" }, &out1, &err1); code != 0 {
-			t.Fatalf("run 1 failed (code %d): %s", code, err1.String())
-		}
-		if got := readCount(t, countFile); got != 1 {
+		out1 := mustRunCLI(t, baseArgs)
+		if got := readCount(t, fx.countFile); got != 1 {
 			t.Fatalf("after run 1, whisper count = %d, want 1", got)
 		}
 		var res1 Result
-		if err := json.Unmarshal(out1.Bytes(), &res1); err != nil {
-			t.Fatalf("run 1 stdout invalid JSON (%q): %v", out1.String(), err)
+		if err := json.Unmarshal([]byte(out1), &res1); err != nil {
+			t.Fatalf("run 1 stdout invalid JSON (%q): %v", out1, err)
 		}
-		if res1.File != media || res1.Start != 1 || res1.End != 2.5 || res1.Text != "言いたかった" {
+		if res1.File != fx.media || res1.Start != 1 || res1.End != 2.5 || res1.Text != "言いたかった" {
 			t.Errorf("run 1 unexpected result: %+v", res1)
 		}
 		if len(res1.Segments) != 2 || res1.Segments[0].Start != 1 || res1.Segments[0].End != 1.38 {
 			t.Errorf("run 1 unexpected segments: %+v", res1.Segments)
 		}
 
-		var out2, err2 bytes.Buffer
-		if code := run(baseArgs, func(string) string { return "" }, &out2, &err2); code != 0 {
-			t.Fatalf("run 2 failed (code %d): %s", code, err2.String())
-		}
-		if got := readCount(t, countFile); got != 1 {
+		out2 := mustRunCLI(t, baseArgs)
+		if got := readCount(t, fx.countFile); got != 1 {
 			t.Fatalf("after cached run 2, whisper count = %d, want 1", got)
 		}
-		if out1.String() != out2.String() {
-			t.Errorf("cached stdout mismatch:\nrun1: %s\nrun2: %s", out1.String(), out2.String())
+		if out1 != out2 {
+			t.Errorf("cached stdout mismatch:\nrun1: %s\nrun2: %s", out1, out2)
 		}
 
-		var out3, err3 bytes.Buffer
-		noCacheArgs := append(append([]string(nil), baseArgs...), "--no-cache")
-		if code := run(noCacheArgs, func(string) string { return "" }, &out3, &err3); code != 0 {
-			t.Fatalf("run 3 (--no-cache) failed (code %d): %s", code, err3.String())
-		}
-		if got := readCount(t, countFile); got != 2 {
+		noCacheArgs := append(slices.Clone(baseArgs), "--no-cache")
+		mustRunCLI(t, noCacheArgs)
+		if got := readCount(t, fx.countFile); got != 2 {
 			t.Fatalf("after --no-cache run 3, whisper count = %d, want 2", got)
 		}
 
 		future := time.Now().Add(10 * time.Second)
-		if err := os.Chtimes(media, future, future); err != nil {
+		if err := os.Chtimes(fx.media, future, future); err != nil {
 			t.Fatalf("chtimes: %v", err)
 		}
-		var out4, err4 bytes.Buffer
-		if code := run(baseArgs, func(string) string { return "" }, &out4, &err4); code != 0 {
-			t.Fatalf("run 4 (mtime changed) failed (code %d): %s", code, err4.String())
-		}
-		if got := readCount(t, countFile); got != 3 {
+		mustRunCLI(t, baseArgs)
+		if got := readCount(t, fx.countFile); got != 3 {
 			t.Fatalf("after mtime change run 4, whisper count = %d, want 3", got)
 		}
 
-		writeTestWAV(t, media, 16000, 16000*4)
-		if err := os.Chtimes(media, future, future); err != nil {
+		writeTestWAV(t, fx.media, 16000, 16000*4)
+		if err := os.Chtimes(fx.media, future, future); err != nil {
 			t.Fatalf("restore mtime after size change: %v", err)
 		}
-		var out5, err5 bytes.Buffer
-		if code := run(baseArgs, func(string) string { return "" }, &out5, &err5); code != 0 {
-			t.Fatalf("run 5 (size changed) failed (code %d): %s", code, err5.String())
-		}
-		if got := readCount(t, countFile); got != 4 {
+		mustRunCLI(t, baseArgs)
+		if got := readCount(t, fx.countFile); got != 4 {
 			t.Fatalf("after size change run 5, whisper count = %d, want 4", got)
 		}
 	})
 
 	t.Run("omitted_end_uses_extracted_duration", func(t *testing.T) {
-		dir := t.TempDir()
-		media := filepath.Join(dir, "sample.wav")
-		writeTestWAV(t, media, 16000, 16000*3)
-		model := createDummyFile(t, dir, "ggml-test.bin")
-		fakeWhisper := writeFakeWhisperScript(t, dir, filepath.Join(dir, "count.txt"), 0)
-
-		var out, errBuf bytes.Buffer
-		args := []string{
-			media,
+		fx := newPipelineFixture(t, 0, false)
+		out := mustRunCLI(t, []string{
+			fx.media,
 			"--start", "0.5",
-			"--model", model,
-			"--whisper-cli", fakeWhisper,
-			"--cache-dir", filepath.Join(dir, "cache"),
-		}
-		if code := run(args, func(string) string { return "" }, &out, &errBuf); code != 0 {
-			t.Fatalf("no --end run failed (code %d): %s", code, errBuf.String())
-		}
+			"--model", fx.model,
+			"--whisper-cli", fx.whisper,
+			"--cache-dir", filepath.Join(fx.dir, "cache"),
+		})
 		var res Result
-		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
 			t.Fatalf("invalid JSON: %v", err)
 		}
 		if res.Start != 0.5 || res.End != 3.0 {
@@ -469,21 +452,10 @@ func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
 	})
 
 	t.Run("start_past_eof_fails_with_empty_stdout", func(t *testing.T) {
-		dir := t.TempDir()
-		media := filepath.Join(dir, "sample.wav")
-		writeTestWAV(t, media, 16000, 16000*3)
-		model := createDummyFile(t, dir, "ggml-test.bin")
-		fakeWhisper := writeFakeWhisperScript(t, dir, filepath.Join(dir, "count.txt"), 0)
-
+		fx := newPipelineFixture(t, 0, false)
 		var out, errBuf bytes.Buffer
-		args := []string{
-			media,
-			"--start", "10",
-			"--model", model,
-			"--whisper-cli", fakeWhisper,
-			"--no-cache",
-		}
-		if code := run(args, func(string) string { return "" }, &out, &errBuf); code == 0 {
+		args := []string{fx.media, "--start", "10", "--model", fx.model, "--whisper-cli", fx.whisper, "--no-cache"}
+		if code := run(args, nil, &out, &errBuf); code == 0 {
 			t.Fatalf("--start past EOF succeeded unexpectedly: stdout=%s", out.String())
 		}
 		if out.Len() != 0 {
@@ -495,20 +467,10 @@ func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
 	})
 
 	t.Run("failing_whisper_leaves_stdout_empty", func(t *testing.T) {
-		dir := t.TempDir()
-		media := filepath.Join(dir, "sample.wav")
-		writeTestWAV(t, media, 16000, 16000*3)
-		model := createDummyFile(t, dir, "ggml-test.bin")
-		failingWhisper := writeFakeWhisperScript(t, filepath.Join(dir, "failbin"), filepath.Join(dir, "failcount.txt"), 2)
-
+		fx := newPipelineFixture(t, 2, false)
 		var out, errBuf bytes.Buffer
-		args := []string{
-			media,
-			"--model", model,
-			"--whisper-cli", failingWhisper,
-			"--no-cache",
-		}
-		if code := run(args, func(string) string { return "" }, &out, &errBuf); code == 0 {
+		args := []string{fx.media, "--model", fx.model, "--whisper-cli", fx.whisper, "--no-cache"}
+		if code := run(args, nil, &out, &errBuf); code == 0 {
 			t.Fatalf("failing whisper-cli succeeded unexpectedly")
 		}
 		if out.Len() != 0 {
