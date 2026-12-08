@@ -1,29 +1,60 @@
 # d-tool-set
 
-Senses an agent does not have, as small tools and skills.
+Range-scoped audio transcription for computer-use editing agents.
 
-Computer use gives an agent eyes (screenshots) and hands (GUI control), but no ears. This plugin adds the missing sense for video/audio editing work: pick a range of a media file and get its spoken content back as timestamped text.
+Computer use gives an agent screenshots and GUI control, but no way to hear audio. When a video or audio editing decision depends on what is spoken in a clip, this plugin lets the agent inspect only the target range as timestamped text instead of guessing from the screen or transcribing whole files.
 
-## Skills
+## Status
 
-| Skill | What it does |
-| --- | --- |
-| `ear` | Hear what is said in a chosen range of an audio/video file. Fixes the range from the screen or the user's instruction, transcribes only that range with the bundled tool, and reads the result as evidence for editing decisions. |
+This plugin is in its specification and skill-contract phase.
 
-## Tools
+- The first skill (`ear`, provisional name) is included under `skills/ear/SKILL.md`.
+- The companion CLI (`tools/ear/`) is not yet implemented. Its input, output, and caching contract is defined in [../../SPEC.md](../../SPEC.md).
+- Both the final skill and tool name and the CLI implementation language remain undecided.
 
-| Tool | Status |
-| --- | --- |
-| `tools/ear/` | The ear itself: slices a range from a source file with ffmpeg and transcribes it with a local whisper.cpp. Returns JSON segments in absolute source-file time. In preparation — the `ear` skill is written against this contract. Implementation language not yet chosen. |
+## Installation
 
-## Layout
+Install from the `keru-labo/d-tool-set` marketplace. Because the companion CLI is not yet built, installing at this stage loads the skill instructions only.
 
+### Claude Code
+
+```text
+/plugin marketplace add keru-labo/d-tool-set
+/plugin install d-tool-set@d-tool-set
 ```
-.claude-plugin/marketplace.json     distribution entry point
+
+### Codex
+
+```shell
+codex plugin marketplace add keru-labo/d-tool-set
+codex plugin add d-tool-set@d-tool-set
+```
+
+## Components
+
+### Skills
+
+| Skill | Path | Purpose |
+| --- | --- | --- |
+| `ear` (provisional name) | `skills/ear/SKILL.md` | Transcribe only the chosen range of a media file when an editing decision depends on spoken content, and report timestamped segments with ASR caveats. |
+
+### Planned tools
+
+`tools/ear/` is planned for the next phase and does not exist yet. It will slice a requested range with `ffmpeg`, transcribe it with a local `whisper-cli`, cache results by source metadata and range, and emit absolute source-file timestamps as JSON on stdout.
+
+## Plugin layout
+
+```text
 plugins/d-tool-set/
-  .claude-plugin/plugin.json        plugin manifest
-  skills/<name>/SKILL.md            one folder per skill
-  tools/                            the small tools the skills call
+  .claude-plugin/plugin.json   Claude Code plugin manifest
+  .codex-plugin/plugin.json    Codex plugin manifest
+  LICENSE                      MIT license
+  README.md                    Plugin documentation
+  skills/
+    ear/
+      SKILL.md                 Range-scoped audio inspection skill (provisional name)
 ```
 
-Structure and skill style follow the conventions of poteto's pstack: one folder per skill, a description that states when to use the skill and when to skip it, a workflow, guardrails, and a final-response contract.
+## License
+
+[MIT](LICENSE)
