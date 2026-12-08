@@ -1,16 +1,26 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   COMMENT_MARKER,
+  buildBlobUrl,
   buildChangedFileMap,
+  buildChangedFiles,
   buildFileTree,
   findExistingComment,
   normalizePullRequest,
+  readEventContext,
+  renderChangedFilesList,
   renderCommentBody,
   renderFileTree,
   renderStackDiagram,
 } from './pr-structure-comment.mjs';
+
+const HEAD_SHA = 'c36df8ce9812dff1319080b22ef64bafd07ae47f338368a28036a9acc51d3150';
+const REPO = 'keru-labo/d-tool-set';
 
 test('buildFileTree and renderFileTree sort directories first in ASCII order and mark changed files only', () => {
   const paths = [
@@ -137,13 +147,13 @@ test('renderStackDiagram handles cycles without infinite recursion or dropping P
   );
 });
 
-test('renderCommentBody starts with hidden marker and includes stack, tree, and legend', () => {
-  const body = renderCommentBody({
+test('renderCommentBody starts with hidden marker, updates legend, and includes changed files section only when non-empty', () => {
+  const withoutChangedFiles = renderCommentBody({
     stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
     treeText: '.\n└── README.md ◀ [M]',
   });
 
-  const expected = [
+  const expectedWithout = [
     COMMENT_MARKER,
     '',
     '## PR スタック',
@@ -159,11 +169,24 @@ test('renderCommentBody starts with hidden marker and includes stack, tree, and 
     '└── README.md ◀ [M]',
     '```',
     '',
-    '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー',
+    '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー / [D] 削除',
   ].join('\n');
 
-  assert.equal(body, expected);
-  assert.equal(body.startsWith(`${COMMENT_MARKER}\n`), true);
+  assert.equal(withoutChangedFiles, expectedWithout);
+  assert.equal(withoutChangedFiles.startsWith(`${COMMENT_MARKER}\n`), true);
+  assert.equal(withoutChangedFiles.includes('## 変更ファイル'), false);
+
+  const changedFilesText = `- \`[M]\` [\`README.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/README.md)`;
+  const withChangedFiles = renderCommentBody({
+    stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
+    treeText: '.\n└── README.md ◀ [M]',
+    changedFilesText,
+  });
+
+  assert.equal(
+    withChangedFiles,
+    `${expectedWithout}\n\n## 変更ファイル\n\n${changedFilesText}`,
+  );
 });
 
 test('findExistingComment locates matching comment, prefers github-actions[bot], and returns null when absent', () => {
@@ -205,4 +228,169 @@ test('normalizePullRequest keeps branch ref for same-repo PRs and qualifies fork
     renderStackDiagram([forkPr], 9, 'main'),
     'main ──▶ #9 (external:main) ◀ このPR',
   );
+});
+
+test('buildChangedFiles and renderChangedFilesList link existing files, render removed as plain text, and exclude unchanged', () => {
+  const prFiles = [
+    { filename: 'docs/added.md', status: 'added' },
+    { filename: 'README.md', status: 'modified' },
+    { filename: 'docs/new-name.md', previous_filename: 'docs/old-name.md', status: 'renamed' },
+    { filename: 'docs/renamed-without-prev.md', status: 'renamed' },
+    { filename: 'LICENSE', status: 'copied' },
+    { filename: 'assets/logo.bin', status: 'changed' },
+    { filename: 'obsolete.txt', status: 'removed' },
+    { filename: 'untouched.md', status: 'unchanged' },
+    { filename: '', status: 'added' },
+  ];
+
+  const changedFiles = buildChangedFiles(prFiles);
+  const rendered = renderChangedFilesList(changedFiles, {
+    repository: REPO,
+    headSha: HEAD_SHA,
+  });
+
+  const expected = [
+    `- \`[C]\` [\`LICENSE\`](https://github.com/${REPO}/blob/${HEAD_SHA}/LICENSE)`,
+    `- \`[M]\` [\`README.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/README.md)`,
+    `- \`[*]\` [\`assets/logo.bin\`](https://github.com/${REPO}/blob/${HEAD_SHA}/assets/logo.bin)`,
+    `- \`[A]\` [\`docs/added.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/docs/added.md)`,
+    `- \`[R]\` \`docs/old-name.md\` → [\`docs/new-name.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/docs/new-name.md)`,
+    `- \`[R]\` [\`docs/renamed-without-prev.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/docs/renamed-without-prev.md)`,
+    '- `[D]` `obsolete.txt`',
+  ].join('\n');
+
+  assert.equal(rendered, expected);
+  assert.equal(rendered.includes('untouched.md'), false);
+  assert.equal(rendered.includes(`blob/${HEAD_SHA}/obsolete.txt`), false);
+  assert.equal(buildChangedFileMap(prFiles).has('obsolete.txt'), false);
+  assert.equal(buildChangedFileMap(prFiles).has('untouched.md'), false);
+});
+
+test('renderChangedFilesList returns empty string when there are no changed files', () => {
+  assert.equal(renderChangedFilesList([], { repository: REPO, headSha: HEAD_SHA }), '');
+});
+
+test('buildBlobUrl and renderChangedFilesList safely encode special path characters and backticks', () => {
+  const customUrl = buildBlobUrl({
+    serverUrl: 'https://ghe.example.com///',
+    repository: REPO,
+    headSha: HEAD_SHA,
+    filePath: '/docs/my file (v1) #2 100%/日本語/`note`.md',
+  });
+  assert.equal(
+    customUrl,
+    `https://ghe.example.com/${REPO}/blob/${HEAD_SHA}/docs/my%20file%20%28v1%29%20%232%20100%25/%E6%97%A5%E6%9C%AC%E8%AA%9E/%60note%60.md`,
+  );
+
+  const changedFiles = buildChangedFiles([
+    { filename: 'docs/my file (v1) #2 100%.md', status: 'added' },
+    { filename: '日本語/説明.md', status: 'modified' },
+    { filename: 'notes/a`b.md', status: 'modified' },
+    { filename: '`edge`.md', status: 'added' },
+    { filename: 'old `a`.md', status: 'removed' },
+  ]);
+
+  const rendered = renderChangedFilesList(changedFiles, {
+    repository: REPO,
+    headSha: HEAD_SHA,
+  });
+
+  const expected = [
+    `- \`[A]\` [\`\` \`edge\`.md \`\`](https://github.com/${REPO}/blob/${HEAD_SHA}/%60edge%60.md)`,
+    `- \`[A]\` [\`docs/my file (v1) #2 100%.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/docs/my%20file%20%28v1%29%20%232%20100%25.md)`,
+    `- \`[M]\` [\`\`notes/a\`b.md\`\`](https://github.com/${REPO}/blob/${HEAD_SHA}/notes/a%60b.md)`,
+    '- `[D]` ``old `a`.md``',
+    `- \`[M]\` [\`日本語/説明.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/%E6%97%A5%E6%9C%AC%E8%AA%9E/%E8%AA%AC%E6%98%8E.md)`,
+  ].join('\n');
+
+  assert.equal(rendered, expected);
+});
+
+test('buildChangedFiles sorts deterministically regardless of input order and deduplicates with last entry winning', () => {
+  const firstOrder = [
+    { filename: 'z.md', status: 'added' },
+    { filename: 'a.md', status: 'added' },
+    { filename: 'm.md', status: 'modified' },
+    { filename: 'a.md', status: 'modified' },
+  ];
+  const reversedOrder = [
+    { filename: 'm.md', status: 'modified' },
+    { filename: 'a.md', status: 'added' },
+    { filename: 'z.md', status: 'added' },
+    { filename: 'a.md', status: 'modified' },
+  ];
+
+  const firstList = renderChangedFilesList(buildChangedFiles(firstOrder), {
+    repository: REPO,
+    headSha: HEAD_SHA,
+  });
+  const secondList = renderChangedFilesList(buildChangedFiles(reversedOrder), {
+    repository: REPO,
+    headSha: HEAD_SHA,
+  });
+
+  assert.equal(firstList, secondList);
+  assert.equal(
+    firstList,
+    [
+      `- \`[M]\` [\`a.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/a.md)`,
+      `- \`[M]\` [\`m.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/m.md)`,
+      `- \`[A]\` [\`z.md\`](https://github.com/${REPO}/blob/${HEAD_SHA}/z.md)`,
+    ].join('\n'),
+  );
+});
+
+test('readEventContext extracts headSha and throws when pull_request.head.sha is missing or empty', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-structure-comment-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const validPath = join(dir, 'valid.json');
+  writeFileSync(
+    validPath,
+    JSON.stringify({
+      pull_request: {
+        number: 5,
+        base: { ref: 'skill' },
+        head: {
+          ref: 'pr-diagram-workflow',
+          sha: HEAD_SHA,
+          label: 'keru-labo:pr-diagram-workflow',
+          repo: { full_name: REPO },
+        },
+      },
+      repository: { default_branch: 'main' },
+    }),
+  );
+
+  assert.deepEqual(readEventContext(validPath, REPO), {
+    currentPr: { number: 5, head: 'pr-diagram-workflow', base: 'skill' },
+    headSha: HEAD_SHA,
+    defaultBranch: 'main',
+  });
+
+  const missingShaPath = join(dir, 'missing-sha.json');
+  writeFileSync(
+    missingShaPath,
+    JSON.stringify({
+      pull_request: {
+        number: 5,
+        base: { ref: 'skill' },
+        head: { ref: 'pr-diagram-workflow' },
+      },
+    }),
+  );
+  assert.throws(() => readEventContext(missingShaPath, REPO), Error);
+
+  const emptyShaPath = join(dir, 'empty-sha.json');
+  writeFileSync(
+    emptyShaPath,
+    JSON.stringify({
+      pull_request: {
+        number: 5,
+        base: { ref: 'skill' },
+        head: { ref: 'pr-diagram-workflow', sha: '   ' },
+      },
+    }),
+  );
+  assert.throws(() => readEventContext(emptyShaPath, REPO), Error);
 });
