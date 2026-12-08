@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -59,8 +60,7 @@ type whisperOutput struct {
 }
 
 type ExecDeps struct {
-	FFmpegBin  string
-	WhisperCLI string
+	FFmpegBin string
 }
 
 func ConvertWhisperOutput(file string, start, end float64, raw whisperOutput) Result {
@@ -110,7 +110,7 @@ func ReadWAVDuration(path string) (float64, error) {
 		chunkHdr [8]byte
 	)
 
-	for {
+	for !(hasFmt && hasData) {
 		_, err := io.ReadFull(f, chunkHdr[:])
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -118,11 +118,10 @@ func ReadWAVDuration(path string) (float64, error) {
 			}
 			return 0, fmt.Errorf("read wav chunk header: %w", err)
 		}
-		chunkID := string(chunkHdr[0:4])
 		chunkSize := binary.LittleEndian.Uint32(chunkHdr[4:8])
 		paddedSize := int64(chunkSize) + int64(chunkSize&1)
 
-		switch chunkID {
+		switch string(chunkHdr[0:4]) {
 		case "fmt ":
 			if chunkSize < 16 {
 				return 0, fmt.Errorf("invalid wav fmt chunk size: %d", chunkSize)
@@ -133,7 +132,7 @@ func ReadWAVDuration(path string) (float64, error) {
 			}
 			byteRate = binary.LittleEndian.Uint32(fmtBody[8:12])
 			hasFmt = true
-			if rem := paddedSize - 16; rem > 0 {
+			if rem := paddedSize - 16; !hasData && rem > 0 {
 				if _, err := f.Seek(rem, io.SeekCurrent); err != nil {
 					return 0, fmt.Errorf("seek past wav fmt chunk: %w", err)
 				}
@@ -141,20 +140,18 @@ func ReadWAVDuration(path string) (float64, error) {
 		case "data":
 			dataSize = chunkSize
 			hasData = true
-			if hasFmt {
-				goto done
-			}
-			if _, err := f.Seek(paddedSize, io.SeekCurrent); err != nil {
-				return 0, fmt.Errorf("seek past wav data chunk: %w", err)
+			if !hasFmt {
+				if _, err := f.Seek(paddedSize, io.SeekCurrent); err != nil {
+					return 0, fmt.Errorf("seek past wav data chunk: %w", err)
+				}
 			}
 		default:
 			if _, err := f.Seek(paddedSize, io.SeekCurrent); err != nil {
-				return 0, fmt.Errorf("seek past wav %q chunk: %w", chunkID, err)
+				return 0, fmt.Errorf("seek past wav %q chunk: %w", chunkHdr[0:4], err)
 			}
 		}
 	}
 
-done:
 	if !hasFmt || byteRate == 0 {
 		return 0, fmt.Errorf("wav missing valid fmt chunk")
 	}
@@ -171,13 +168,14 @@ func ExtractWAV(ctx context.Context, ffmpegBin, mediaFile, outWAV string, r Time
 	if ffmpegBin == "" {
 		ffmpegBin = "ffmpeg"
 	}
-	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
+	args := make([]string, 0, 20)
+	args = append(args, "-hide_banner", "-loglevel", "error", "-y")
 	if r.Start > 0 {
-		args = append(args, "-ss", formatSecondsArg(r.Start))
+		args = append(args, "-ss", strconv.FormatFloat(r.Start, 'f', -1, 64))
 	}
 	args = append(args, "-i", mediaFile)
 	if r.End != nil {
-		args = append(args, "-t", formatSecondsArg(*r.End-r.Start))
+		args = append(args, "-t", strconv.FormatFloat(*r.End-r.Start, 'f', -1, 64))
 	}
 	args = append(args, "-vn", "-sn", "-dn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", outWAV)
 
@@ -252,18 +250,21 @@ func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) 
 		return Result{}, fmt.Errorf("media path is not a regular file: %s", cfg.MediaFile)
 	}
 
-	key := ComputeCacheKey(CacheKeyInput{
-		File:    cfg.MediaFile,
-		Size:    info.Size(),
-		ModUnix: info.ModTime().UTC().UnixNano(),
-		Start:   cfg.Range.Start,
-		End:     cfg.Range.End,
-		Lang:    cfg.Lang,
-		Model:   cfg.ModelPath,
-	})
-
-	cache := FileCache{Dir: cfg.CacheDir}
+	var (
+		cache FileCache
+		key   string
+	)
 	if !cfg.NoCache {
+		key = ComputeCacheKey(CacheKeyInput{
+			File:    cfg.MediaFile,
+			Size:    info.Size(),
+			ModUnix: info.ModTime().UnixNano(),
+			Start:   cfg.Range.Start,
+			End:     cfg.Range.End,
+			Lang:    cfg.Lang,
+			Model:   cfg.ModelPath,
+		})
+		cache = FileCache{Dir: cfg.CacheDir}
 		res, ok, err := cache.Load(key)
 		if err != nil {
 			return Result{}, fmt.Errorf("load cache: %w", err)
@@ -294,12 +295,8 @@ func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) 
 		end = *cfg.Range.End
 	}
 
-	whisperBin := deps.WhisperCLI
-	if whisperBin == "" {
-		whisperBin = cfg.WhisperCLI
-	}
 	outPrefix := filepath.Join(tmpDir, "whisper")
-	raw, err := RunWhisper(ctx, whisperBin, cfg.ModelPath, cfg.Lang, wavPath, outPrefix)
+	raw, err := RunWhisper(ctx, cfg.WhisperCLI, cfg.ModelPath, cfg.Lang, wavPath, outPrefix)
 	if err != nil {
 		return Result{}, err
 	}
@@ -313,44 +310,31 @@ func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) 
 	return res, nil
 }
 
-func formatSecondsArg(s float64) string {
-	return strconv.FormatFloat(s, 'f', -1, 64)
-}
-
 func withLibraryPath(env []string, dirs ...string) []string {
-	var existing []string
+	var updated []string
 	idx := -1
 	for i, kv := range env {
-		if strings.HasPrefix(kv, "LD_LIBRARY_PATH=") {
+		if val, ok := strings.CutPrefix(kv, "LD_LIBRARY_PATH="); ok {
 			idx = i
-			val := strings.TrimPrefix(kv, "LD_LIBRARY_PATH=")
 			if val != "" {
-				existing = filepath.SplitList(val)
+				updated = filepath.SplitList(val)
 			}
 			break
 		}
 	}
-	seen := make(map[string]struct{}, len(existing))
-	for _, p := range existing {
-		seen[p] = struct{}{}
-	}
-	updated := append([]string(nil), existing...)
 	for _, d := range dirs {
-		if d == "" {
-			continue
-		}
-		if _, ok := seen[d]; !ok {
+		if d != "" && !slices.Contains(updated, d) {
 			updated = append(updated, d)
-			seen[d] = struct{}{}
 		}
 	}
-	out := make([]string, len(env))
-	copy(out, env)
 	entry := "LD_LIBRARY_PATH=" + strings.Join(updated, string(filepath.ListSeparator))
 	if idx >= 0 {
+		out := slices.Clone(env)
 		out[idx] = entry
-	} else {
-		out = append(out, entry)
+		return out
 	}
+	out := make([]string, len(env)+1)
+	copy(out, env)
+	out[len(env)] = entry
 	return out
 }
