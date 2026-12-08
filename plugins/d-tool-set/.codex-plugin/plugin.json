@@ -1,0 +1,27 @@
+{
+  "name": "d-tool-set",
+  "version": "0.1.0",
+  "description": "Range-scoped audio transcription skill and companion CLI contract for computer-use video and audio editing agents.",
+  "author": {
+    "name": "keru0511",
+    "url": "https://github.com/keru0511"
+  },
+  "homepage": "https://github.com/keru-labo/d-tool-set",
+  "repository": "https://github.com/keru-labo/d-tool-set",
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "computer-use",
+    "video-editing",
+    "transcription",
+    "whisper",
+    "davinci-resolve",
+    "agent-tools"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "d-tool-set",
+    "shortDescription": "Range-scoped audio transcription for computer-use editing agents",
+    "category": "Developer Tools"
+  }
+}
