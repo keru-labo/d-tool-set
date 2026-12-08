@@ -43,7 +43,7 @@ func TestParseConfigPositionsAndFlags(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := parseConfig(tc.args, func(string) string { return "" })
+			cfg, err := parseConfig(tc.args, nil)
 			if err != nil {
 				t.Fatalf("parseConfig error: %v", err)
 			}
@@ -77,16 +77,9 @@ func TestParseConfigDoubleDashAndDefaults(t *testing.T) {
 	dashMedia := createDummyFile(t, dir, "-weird.wav")
 	model := createDummyFile(t, dir, "model.bin")
 
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Chdir(origWD) }()
+	t.Chdir(dir)
 
-	cfg, err := parseConfig([]string{"--model", model, "--", "-weird.wav"}, func(string) string { return "" })
+	cfg, err := parseConfig([]string{"--model", model, "--", "-weird.wav"}, nil)
 	if err != nil {
 		t.Fatalf("parseConfig error: %v", err)
 	}
@@ -176,7 +169,7 @@ func TestParseConfigErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := parseConfig(tc.args, func(string) string { return "" }); err == nil {
+			if _, err := parseConfig(tc.args, nil); err == nil {
 				t.Errorf("parseConfig(%v) succeeded, want error", tc.args)
 			}
 		})
@@ -186,7 +179,7 @@ func TestParseConfigErrors(t *testing.T) {
 func TestRunHelpAndFailureLeaveStdoutEmpty(t *testing.T) {
 	for _, helpFlag := range []string{"-h", "--help"} {
 		var stdout, stderr bytes.Buffer
-		code := run([]string{helpFlag}, func(string) string { return "" }, &stdout, &stderr)
+		code := run([]string{helpFlag}, nil, &stdout, &stderr)
 		if code != 0 {
 			t.Errorf("%s exit code = %d, want 0", helpFlag, code)
 		}
@@ -199,7 +192,7 @@ func TestRunHelpAndFailureLeaveStdoutEmpty(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--unknown"}, func(string) string { return "" }, &stdout, &stderr)
+	code := run([]string{"--unknown"}, nil, &stdout, &stderr)
 	if code == 0 {
 		t.Errorf("invalid flag exit code = 0, want non-zero")
 	}
