@@ -1,0 +1,16 @@
+{
+  "name": "d-tool-set",
+  "owner": {
+    "name": "keru0511",
+    "url": "https://github.com/keru0511"
+  },
+  "description": "Small tools and skills that add missing senses to computer-use agents, starting with range-scoped audio transcription for video editing.",
+  "plugins": [
+    {
+      "name": "d-tool-set",
+      "source": "./plugins/d-tool-set",
+      "description": "Range-scoped audio transcription skill and companion CLI contract for computer-use video and audio editing agents.",
+      "version": "0.1.0"
+    }
+  ]
+}
