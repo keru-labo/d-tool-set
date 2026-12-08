@@ -8,16 +8,16 @@ computer use エージェントは画面（目）と GUI 操作（手）を持�
 
 現在は仕様とプラグインの骨組み段階である。
 
-- 最初のスキル（仮称 `ear`）の契約と手順を用意している。
-- スキルが呼ぶ CLI 本体（`tools/ear/`）は未実装である。
-- スキルとツールの名前（`ear` は仮称）と CLI の実装言語は未定である。
+- 最初のスキル `transcribe` の契約と手順を用意している。
+- スキルが呼ぶ CLI 本体（`tools/transcribe/`）は未実装である。
+- スキルとツールの名前は `transcribe` に決定済みで、未決は CLI の実装言語のみである。
 
 ## レビューの読み方
 
 本リポジトリを確認する際は、次の順で読むと判断しやすい。
 
 1. [SPEC.md](SPEC.md) で解決する問題、確定済みの設計判断と根拠、CLI 契約、未決事項を確認する。
-2. [plugins/d-tool-set/skills/ear/SKILL.md](plugins/d-tool-set/skills/ear/SKILL.md) でエージェントが実行する手順、ガードレール、返答形式を確認する。
+2. [plugins/d-tool-set/skills/transcribe/SKILL.md](plugins/d-tool-set/skills/transcribe/SKILL.md) でエージェントが実行する手順、ガードレール、返答形式を確認する。
 3. [plugins/d-tool-set/README.md](plugins/d-tool-set/README.md) と各マニフェスト（`.claude-plugin/marketplace.json`、`.agents/plugins/marketplace.json`、`plugins/d-tool-set/.claude-plugin/plugin.json`、`plugins/d-tool-set/.codex-plugin/plugin.json`）で配布設定を確認する。
 
 ## リポジトリ構成
@@ -35,11 +35,11 @@ plugins/d-tool-set/
   LICENSE                                MIT ライセンス
   README.md                              プラグイン本体 README
   skills/
-    ear/
-      SKILL.md                           選んだ区間の音声を文字で読むスキル（仮称）
+    transcribe/
+      SKILL.md                           選んだ区間の音声を文字で読むスキル
 ```
 
-CLI 本体（`plugins/d-tool-set/tools/ear/`）は次の実装フェーズで追加する予定であり、現時点では存在しない。
+CLI 本体（`plugins/d-tool-set/tools/transcribe/`）は次の実装フェーズで追加する予定であり、現時点では存在しない。
 
 ## インストール
 

@@ -8,9 +8,9 @@ Computer use gives an agent screenshots and GUI control, but no way to hear audi
 
 This plugin is in its specification and skill-contract phase.
 
-- The first skill (`ear`, provisional name) is included under `skills/ear/SKILL.md`.
-- The companion CLI (`tools/ear/`) is not yet implemented. Its input, output, and caching contract is defined in [../../SPEC.md](../../SPEC.md).
-- Both the final skill and tool name and the CLI implementation language remain undecided.
+- The first skill (`transcribe`) is included under `skills/transcribe/SKILL.md`.
+- The companion CLI (`tools/transcribe/`) is not yet implemented. Its input, output, and caching contract is defined in [../../SPEC.md](../../SPEC.md).
+- The skill and tool name is settled as `transcribe`. Only the CLI implementation language remains undecided.
 
 ## Installation
 
@@ -36,11 +36,11 @@ codex plugin add d-tool-set@d-tool-set
 
 | Skill | Path | Purpose |
 | --- | --- | --- |
-| `ear` (provisional name) | `skills/ear/SKILL.md` | Transcribe only the chosen range of a media file when an editing decision depends on spoken content, and report timestamped segments with ASR caveats. |
+| `transcribe` | `skills/transcribe/SKILL.md` | Transcribe only the chosen range of a media file when an editing decision depends on spoken content, and report timestamped segments with ASR caveats. |
 
 ### Planned tools
 
-`tools/ear/` is planned for the next phase and does not exist yet. It will slice a requested range with `ffmpeg`, transcribe it with a local `whisper-cli`, cache results by source metadata and range, and emit absolute source-file timestamps as JSON on stdout.
+`tools/transcribe/` is planned for the next phase and does not exist yet. It will slice a requested range with `ffmpeg`, transcribe it with a local `whisper-cli`, cache results by source metadata and range, and emit absolute source-file timestamps as JSON on stdout.
 
 ## Plugin layout
 
@@ -51,8 +51,8 @@ plugins/d-tool-set/
   LICENSE                      MIT license
   README.md                    Plugin documentation
   skills/
-    ear/
-      SKILL.md                 Range-scoped audio inspection skill (provisional name)
+    transcribe/
+      SKILL.md                 Range-scoped audio transcription skill
 ```
 
 ## License

@@ -1,9 +1,9 @@
 ---
-name: ear
+name: transcribe
 description: "Use when an editing decision depends on what is spoken in a specific range of an audio or video file and you cannot hear it, such as placing cuts, checking subtitles, or reviewing footage through computer use. Skip when the spoken content is already known, when an existing transcript covers the range, or when the decision depends on how the audio sounds (laughter intensity, pacing, pauses, emotion) rather than what words were spoken."
 ---
 
-# Ear
+# Transcribe
 
 Computer use gives you screenshots and GUI control, not audio. When an editing decision depends on spoken content, do not guess from waveforms or subtitles on screen. Transcribe only the smallest range that settles the question, then read the timestamped segments.
 
@@ -13,7 +13,7 @@ Whole-file transcription wastes time and context. Treat the specific range under
 
 1. **Fix the source range.** Read the playhead timecode or in and out points from the screen, or take the range from the user's request. Convert timeline time to source-file time using the clip offset because the timeline clock and the source-file clock differ. If boundary words might sit near the cut, widen the range by 2 to 3 seconds on each side.
 2. **Run the transcription tool.** Call the bundled CLI defined in the plugin contract:
-   `<plugin-root>/tools/ear/<tool> <media-file> --start <time> --end <time> --lang <code>`
+   `<plugin-root>/tools/transcribe/<tool> <media-file> --start <time> --end <time> --lang <code>`
    The tool slices only the requested range and writes JSON to stdout. If the tool is not installed or exits with a non-zero status, read stderr, report the failure, and stop without guessing the spoken content.
 3. **Read segments for timing and text for gist.** `segments[].start` and `segments[].end` are absolute timestamps in seconds relative to the source file. Use segment boundaries for cut points and subtitle placement, and use `text` only to grasp the overall content.
 4. **Transcribe per-speaker files separately.** When the recording provides one audio file per speaker, run the tool on each file separately. This gives speaker attribution without a diarization step.

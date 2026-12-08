@@ -2,7 +2,7 @@
 
 computer use エージェントが動画編集作業中に「この区間の音声は何を言っているか」を確認できるよう、選んだ区間だけをローカル文字起こしするスキルと小さな CLI をプラグインとして配布する。
 
-現在の対象範囲は、プラグインの骨組み、仕様の確定、および最初のスキル（仮称 `ear`）の契約定義までとする。CLI 本体の実装は次のフェーズで行う。
+現在の対象範囲は、プラグインの骨組み、仕様の確定、および最初のスキル `transcribe` の契約定義までとする。CLI 本体の実装は次のフェーズで行う。
 
 ## 解決する問題
 
@@ -12,7 +12,7 @@ computer use エージェントは画面（目）と GUI 操作（手）を持�
 
 ## 確定済みの設計判断と根拠
 
-以下の 6 点は確定済みの方針であり、本仕様の前提として固定する。
+以下の 7 点は確定済みの方針であり、本仕様の前提として固定する。
 
 1. **Resolve 側には何も作らない。**
    DaVinci Resolve の拡張、Lua ブリッジ、専用 MCP サーバを作ると、編集ソフトのバージョン依存や導入コストが膨らむ。公式 MCP や Studio 版課金も前提にしない。編集ソフトは computer use の画面と GUI 操作のまま扱い、本プラグインはエージェント側のスキルとローカル CLI だけで完結させる。
@@ -26,6 +26,8 @@ computer use エージェントは画面（目）と GUI 操作（手）を持�
    スキル本体（`SKILL.md`）は両環境で共通の 1 ファイルに保てる。構造と考え方は poteto の pstack（および `pstack-claude`）に倣い、リポジトリ直下にマーケットプレイス定義、プラグイン直下に各環境のマニフェストを併置する。
 6. **最初のスキルに `disable-model-invocation` を付けない。**
    ユーザーが明示的に切り替えるモード系スキルとは異なり、編集作業中に音声確認が必要になった場面でエージェントが自律的に呼ぶ道具であるため、モデルからの呼び出しを許可する。
+7. **最初のスキルとツールの名前は `transcribe` とする。**
+   道具の比喩（耳という器官）ではなく、作業中に音声を文字起こしして確認する行為を直接表す名前に決定した。スキルディレクトリ（`skills/transcribe/`）、`SKILL.md` の `name`、CLI 配置パス（`tools/transcribe/`）、環境変数接頭辞（`TRANSCRIBE_`）、キャッシュパス（`~/.cache/d-tool-set/transcribe`）をすべて `transcribe` で統一する。
 
 ## プラグイン構成
 
@@ -42,15 +44,15 @@ plugins/d-tool-set/
   LICENSE                                        MIT ライセンス
   README.md                                      配布プラグインの説明
   skills/
-    ear/
-      SKILL.md                                   最初のスキル（仮称）
+    transcribe/
+      SKILL.md                                   最初のスキル
 ```
 
-次フェーズで CLI 本体を実装する際は、`plugins/d-tool-set/tools/ear/`（仮称）を追加する。現時点では未作成である。
+次フェーズで CLI 本体を実装する際は、`plugins/d-tool-set/tools/transcribe/` を追加する。現時点では未作成である。
 
-## スキル契約（`plugins/d-tool-set/skills/ear/SKILL.md`）
+## スキル契約（`plugins/d-tool-set/skills/transcribe/SKILL.md`）
 
-スキルの実体は `plugins/d-tool-set/skills/ear/SKILL.md` に置く（`ear` は仮称）。スキルが強制する境界は次の 5 点である。
+スキルの実体は `plugins/d-tool-set/skills/transcribe/SKILL.md` に置く。スキルが強制する境界は次の 5 点である。
 
 - **起動境界。** 編集判断に特定区間の発話内容が必要な時だけ使う。内容が既知の場合、対象区間を含む文字起こしが既にある場合、または言葉ではなく声の勢い、間、感情の判断が必要な場合は使わない。
 - **時刻系の変換。** タイムライン時刻と素材ファイル時刻は別系統として扱い、クリップのオフセットで変換してからツールへ渡す。
@@ -65,7 +67,7 @@ plugins/d-tool-set/
 ### 呼び出し形式
 
 ```text
-<plugin-root>/tools/ear/<tool> <media-file> --start <time> --end <time> [options]
+<plugin-root>/tools/transcribe/<tool> <media-file> --start <time> --end <time> [options]
 ```
 
 時刻形式は秒（例: `83.5`）、`MM:SS(.mmm)`、または `HH:MM:SS(.mmm)` を受け付ける。
@@ -73,12 +75,10 @@ plugins/d-tool-set/
 | オプション | 既定値 | 説明 |
 | --- | --- | --- |
 | `--lang` | `ja` | 文字起こし言語コード |
-| `--model` | 環境変数 `EAR_WHISPER_MODEL` | ローカル ASR モデルファイルのパス |
-| `--whisper-cli` | 環境変数 `EAR_WHISPER_CLI` または `PATH` 上の `whisper-cli` | 呼び出す `whisper-cli` 実行ファイル |
-| `--cache-dir` | `~/.cache/d-tool-set/ear` | キャッシュ保存ディレクトリ |
+| `--model` | 環境変数 `TRANSCRIBE_WHISPER_MODEL` | ローカル ASR モデルファイルのパス |
+| `--whisper-cli` | 環境変数 `TRANSCRIBE_WHISPER_CLI` または `PATH` 上の `whisper-cli` | 呼び出す `whisper-cli` 実行ファイル |
+| `--cache-dir` | `~/.cache/d-tool-set/transcribe` | キャッシュ保存ディレクトリ |
 | `--no-cache` | 無効 | キャッシュを読まずに再実行する |
-
-環境変数接頭辞とキャッシュパスに含まれる `ear` は仮称であり、正式名称の決定に合わせて更新する。
 
 ### 出力と終了コード
 
@@ -111,11 +111,9 @@ plugins/d-tool-set/
 
 ## 未決事項（レビューで判断する点）
 
-以下の 2 点は意図的に未定のまま残している。本 PR のレビューで方針を決め、確定後に反映する。
+スキル名とツール名は `transcribe` に決定済みである。現時点で未定のまま残しているのは次の 1 点のみとし、本 PR のレビューで方針を決める。
 
-1. **スキル名とツール名（現在 `ear` は仮称）。**
-   `ear` は仮称として残しており、リネームは行っていない。安直すぎるという指摘があり、道具の正体（耳という器官）ではなく、「作業中に音声の中身を見に行く行為」を指す名前が欲しいという判断材料がある。確定後に、スキルディレクトリ、`SKILL.md` の `name`、CLI 配置パス、環境変数名、キャッシュパスを一括で更新する。
-2. **CLI の実装言語（未定）。**
+1. **CLI の実装言語（未定）。**
    特定言語（Python 等）に決め打ちせず、CLI 契約だけを固定している。判断観点は、配布のしやすさ（単一バイナリ配布か、ランタイム前提か）、`ffmpeg` と `whisper-cli` のサブプロセス制御と JSON 処理の簡潔さ、Claude Code と Codex のプラグインへの同梱方法である。
 
 ## 検証の考え方
@@ -127,7 +125,7 @@ pstack の `create-plugin` 品質ゲートに基づき、次の項目を実フ�
 1. 4 つのマニフェスト（`.claude-plugin/marketplace.json`、`.agents/plugins/marketplace.json`、`plugins/d-tool-set/.claude-plugin/plugin.json`、`plugins/d-tool-set/.codex-plugin/plugin.json`）が `python3 -m json.tool` で妥当な JSON として解析できること。
 2. Claude Code と Codex の両マニフェストで、共通メタデータ（`name`、`version`、`author` / `owner`、`license`、`homepage`、`repository`、`keywords`）が一致していること。
 3. マニフェストが宣言する全パス（`source`、`source.path`、`skills`）が相対パスで、親ディレクトリ参照を含まず、実在するディレクトリを指していること。
-4. `plugins/d-tool-set/skills/ear/SKILL.md` が `name` と `description` の YAML フロントマターを持ち、`Workflow` / `Guardrails` / `Final Response` の構成を満たしていること。
+4. `plugins/d-tool-set/skills/transcribe/SKILL.md` が `name` と `description` の YAML フロントマターを持ち、`Workflow` / `Guardrails` / `Final Response` の構成を満たしていること。
 5. `SPEC.md`、`README.md`、`plugins/d-tool-set/README.md` の記載が実在ファイル構成と矛盾しないこと（未作成の `tools/` を実在するように書かない）。
 
 ### 次フェーズ（CLI 実装時）
