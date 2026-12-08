@@ -6,10 +6,10 @@ Computer use gives an agent screenshots and GUI control, but no way to hear audi
 
 ## Status
 
-This plugin is in its specification and skill-contract phase.
+This plugin is in its skeleton phase.
 
 - The first skill (`transcribe`) is included under `skills/transcribe/SKILL.md`.
-- The companion CLI (`tools/transcribe/`) is not yet implemented. Its input, output, and caching contract is defined in [../../SPEC.md](../../SPEC.md).
+- The companion CLI (`tools/transcribe/`) is not yet implemented. Its input, output, and caching contract will be defined alongside its implementation.
 - The skill and tool name is settled as `transcribe`. Only the CLI implementation language remains undecided.
 
 ## Installation
