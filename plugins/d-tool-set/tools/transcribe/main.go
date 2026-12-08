@@ -72,43 +72,32 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 	}
 
 	var (
-		startStr        string
-		startSet        bool
-		endStr          string
-		endSet          bool
-		lang            = "ja"
-		model           string
-		modelSet        bool
-		whisperCLI      string
-		whisperCLISet   bool
-		cacheDir        string
-		noCache         bool
-		positionals     []string
-		afterDoubleDash bool
+		startStr      string
+		startSet      bool
+		endStr        string
+		endSet        bool
+		lang          = "ja"
+		model         string
+		modelSet      bool
+		whisperCLI    string
+		whisperCLISet bool
+		cacheDir      string
+		noCache       bool
+		positionals   []string
 	)
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if afterDoubleDash {
-			positionals = append(positionals, arg)
-			continue
-		}
 		if arg == "--" {
-			afterDoubleDash = true
-			continue
+			positionals = append(positionals, args[i+1:]...)
+			break
 		}
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
 			positionals = append(positionals, arg)
 			continue
 		}
 
-		spec := arg[1:]
-		if strings.HasPrefix(arg, "--") {
-			spec = arg[2:]
-		}
-		if spec == "" || strings.HasPrefix(spec, "-") {
-			return Config{}, fmt.Errorf("unknown flag: %s", arg)
-		}
+		spec := strings.TrimPrefix(arg[1:], "-")
 
 		name, val, hasEq := strings.Cut(spec, "=")
 		switch name {
@@ -196,13 +185,9 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 	if strings.TrimSpace(model) == "" {
 		return Config{}, fmt.Errorf("whisper model path is required (--model or TRANSCRIBE_WHISPER_MODEL)")
 	}
-	model, err := expandHome(model)
+	absModel, err := resolvePath(model, "--model")
 	if err != nil {
-		return Config{}, fmt.Errorf("expand --model path: %w", err)
-	}
-	absModel, err := filepath.Abs(model)
-	if err != nil {
-		return Config{}, fmt.Errorf("resolve --model path: %w", err)
+		return Config{}, err
 	}
 	if err := requireRegularFile(absModel, "model"); err != nil {
 		return Config{}, err
@@ -238,13 +223,9 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 			cacheDir = filepath.Join(home, ".cache", "d-tool-set", "transcribe")
 		}
 	} else {
-		cacheDir, err = expandHome(cacheDir)
+		cacheDir, err = resolvePath(cacheDir, "--cache-dir")
 		if err != nil {
-			return Config{}, fmt.Errorf("expand --cache-dir path: %w", err)
-		}
-		cacheDir, err = filepath.Abs(cacheDir)
-		if err != nil {
-			return Config{}, fmt.Errorf("resolve --cache-dir path: %w", err)
+			return Config{}, err
 		}
 	}
 
@@ -271,6 +252,18 @@ func requireRegularFile(path, label string) error {
 		return fmt.Errorf("%s path %q is not a regular file", label, path)
 	}
 	return nil
+}
+
+func resolvePath(path, flagName string) (string, error) {
+	expanded, err := expandHome(path)
+	if err != nil {
+		return "", fmt.Errorf("expand %s path: %w", flagName, err)
+	}
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s path: %w", flagName, err)
+	}
+	return abs, nil
 }
 
 func expandHome(path string) (string, error) {

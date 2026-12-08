@@ -10,7 +10,7 @@
 - `whisper-cli` は `whisper.cpp` の CLI バイナリで、`--whisper-cli`、`TRANSCRIBE_WHISPER_CLI`、`PATH` 上の `whisper-cli` の順に解決する。Linux では `whisper-cli` と同じディレクトリを `LD_LIBRARY_PATH` へ補完して起動する。
 - Whisper モデルファイルは `whisper.cpp` 用の GGML モデル（例: `ggml-large-v3-turbo-q5_0.bin`）を `--model` または `TRANSCRIBE_WHISPER_MODEL` で指定する。
 
-ビルドには Go 1.22 以上を使う。
+ビルドには Go 1.27 以上を使う。
 
 ## ビルド方法
 
@@ -91,7 +91,7 @@ export TRANSCRIBE_WHISPER_CLI=/path/to/whisper-cli
 - `lang`
 - モデルファイルの絶対パス
 
-一時ファイルへの書き込み後にリネームして保存する。`--no-cache` を渡すと読み込みと書き込みの両方をスキップする。
+一時ファイルへの書き込み後にリネームして保存する。
 
 ## テスト
 
