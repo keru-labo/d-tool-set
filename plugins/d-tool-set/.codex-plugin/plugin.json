@@ -1,0 +1,1 @@
+{"description":"Senses an agent does not have, as small tools and skills. Computer use gives an agent eyes and hands, but no ears: pick a range of an audio/video file and get its spoken content back as timestamped text.","name":"d-tool-set","skills":"./skills/","version":"0.1.0"}
