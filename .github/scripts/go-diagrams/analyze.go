@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -11,7 +12,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -128,6 +128,16 @@ type parsedMethod struct {
 	decl *ast.FuncDecl
 }
 
+func GenerateReport(root string) (RepoReport, error) {
+	return collectRepoReport(root, nil, func(g *moduleGroup) (PackageReport, bool, error) {
+		edges, err := prepareGroup(g)
+		if err != nil {
+			return PackageReport{}, false, err
+		}
+		return buildPackageReport(g, edges, nil, nil), true, nil
+	})
+}
+
 func validateRoot(root string) (string, error) {
 	cleanRoot := filepath.Clean(root)
 	info, err := os.Stat(cleanRoot)
@@ -140,29 +150,47 @@ func validateRoot(root string) (string, error) {
 	return cleanRoot, nil
 }
 
-func GenerateReport(root string) (RepoReport, error) {
+func collectRepoReport(
+	root string,
+	allowedDotDirs map[string]struct{},
+	build func(*moduleGroup) (PackageReport, bool, error),
+) (RepoReport, error) {
 	cleanRoot, err := validateRoot(root)
 	if err != nil {
 		return RepoReport{}, err
 	}
 
-	groups, err := discoverGroups(cleanRoot, nil)
+	groups, err := discoverGroups(cleanRoot, allowedDotDirs)
 	if err != nil {
 		return RepoReport{}, err
 	}
 
-	report := RepoReport{
-		Packages: make([]PackageReport, 0, len(groups)),
-	}
+	report := RepoReport{Packages: make([]PackageReport, 0, len(groups))}
 	for _, g := range groups {
-		allEdges, err := prepareGroup(g)
+		pkgReport, include, err := build(g)
 		if err != nil {
 			return RepoReport{}, err
 		}
-		report.Packages = append(report.Packages, buildPackageReport(g, allEdges, nil, nil))
+		if include {
+			report.Packages = append(report.Packages, pkgReport)
+		}
 	}
-
 	return report, nil
+}
+
+func relSlash(base, target string) (string, error) {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(rel), nil
+}
+
+func joinRel(dir, name string) string {
+	if dir == "." || dir == "" {
+		return name
+	}
+	return dir + "/" + name
 }
 
 func discoverGroups(root string, allowedDotDirs map[string]struct{}) ([]*moduleGroup, error) {
@@ -175,21 +203,22 @@ func discoverGroups(root string, allowedDotDirs map[string]struct{}) ([]*moduleG
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if p != root {
-				if isAlwaysIgnoredDir(name) {
+			if p == root {
+				return nil
+			}
+			if isAlwaysIgnoredDir(name) {
+				return filepath.SkipDir
+			}
+			if strings.HasPrefix(name, ".") {
+				if allowedDotDirs == nil {
 					return filepath.SkipDir
 				}
-				if strings.HasPrefix(name, ".") {
-					if allowedDotDirs == nil {
-						return filepath.SkipDir
-					}
-					rel, relErr := filepath.Rel(root, p)
-					if relErr != nil {
-						return relErr
-					}
-					if _, allowed := allowedDotDirs[filepath.ToSlash(rel)]; !allowed {
-						return filepath.SkipDir
-					}
+				rel, relErr := relSlash(root, p)
+				if relErr != nil {
+					return relErr
+				}
+				if _, allowed := allowedDotDirs[rel]; !allowed {
+					return filepath.SkipDir
 				}
 			}
 			return nil
@@ -216,47 +245,40 @@ func discoverGroups(root string, allowedDotDirs map[string]struct{}) ([]*moduleG
 
 	groupMap := make(map[string]*moduleGroup)
 	for dir, files := range goFilesByDir {
-		sort.Strings(files)
+		slices.Sort(files)
 		groupRoot, modPath := findEnclosingModule(dir, root, modPaths)
 		g, ok := groupMap[groupRoot]
 		if !ok {
-			rel, err := filepath.Rel(root, groupRoot)
+			rel, err := relSlash(root, groupRoot)
 			if err != nil {
 				return nil, err
 			}
 			g = &moduleGroup{
-				relDir:          filepath.ToSlash(rel),
+				relDir:          rel,
 				pkgByImportPath: make(map[string]*analyzedPkg),
 				structClassName: make(map[structKey]string),
 			}
 			groupMap[groupRoot] = g
 		}
-		pkgRel, err := filepath.Rel(groupRoot, dir)
+		pkgRel, err := relSlash(groupRoot, dir)
 		if err != nil {
 			return nil, err
 		}
-		pkgRelSlash := filepath.ToSlash(pkgRel)
-		dirRelRoot, err := filepath.Rel(root, dir)
+		dirRelRoot, err := relSlash(root, dir)
 		if err != nil {
 			return nil, err
 		}
-		dirRelRootSlash := filepath.ToSlash(dirRelRoot)
 		pkg := &analyzedPkg{
 			dir:             dir,
-			relDir:          pkgRelSlash,
+			relDir:          pkgRel,
 			files:           make([]*analyzedFile, 0, len(files)),
 			topLevelSymbols: make(map[string]string),
 			methodsByRecv:   make(map[string][]*parsedMethod),
 		}
 		for _, f := range files {
-			base := filepath.Base(f)
-			repoPath := base
-			if dirRelRootSlash != "." {
-				repoPath = dirRelRootSlash + "/" + base
-			}
 			pkg.files = append(pkg.files, &analyzedFile{
 				path:            f,
-				repoPath:        repoPath,
+				repoPath:        joinRel(dirRelRoot, filepath.Base(f)),
 				allImportNames:  make(map[string]struct{}),
 				internalImports: make(map[string]*internalImportRef),
 			})
@@ -264,8 +286,8 @@ func discoverGroups(root string, allowedDotDirs map[string]struct{}) ([]*moduleG
 		g.pkgs = append(g.pkgs, pkg)
 		if modPath != "" {
 			importPath := modPath
-			if pkgRelSlash != "." {
-				importPath = modPath + "/" + pkgRelSlash
+			if pkgRel != "." {
+				importPath = modPath + "/" + pkgRel
 			}
 			g.pkgByImportPath[importPath] = pkg
 		}
@@ -273,15 +295,15 @@ func discoverGroups(root string, allowedDotDirs map[string]struct{}) ([]*moduleG
 
 	groups := make([]*moduleGroup, 0, len(groupMap))
 	for _, g := range groupMap {
-		sort.Slice(g.pkgs, func(i, j int) bool {
-			return g.pkgs[i].dir < g.pkgs[j].dir
+		slices.SortFunc(g.pkgs, func(a, b *analyzedPkg) int {
+			return cmp.Compare(a.dir, b.dir)
 		})
 		multiPkg := len(g.pkgs) > 1
 		for _, pkg := range g.pkgs {
 			for _, f := range pkg.files {
 				base := filepath.Base(f.path)
-				if multiPkg && pkg.relDir != "." {
-					f.label = pkg.relDir + "/" + base
+				if multiPkg {
+					f.label = joinRel(pkg.relDir, base)
 				} else {
 					f.label = base
 				}
@@ -289,19 +311,14 @@ func discoverGroups(root string, allowedDotDirs map[string]struct{}) ([]*moduleG
 		}
 		groups = append(groups, g)
 	}
-	sort.Slice(groups, func(i, j int) bool {
-		return groups[i].relDir < groups[j].relDir
+	slices.SortFunc(groups, func(a, b *moduleGroup) int {
+		return cmp.Compare(a.relDir, b.relDir)
 	})
 	return groups, nil
 }
 
 func isAlwaysIgnoredDir(name string) bool {
-	switch name {
-	case ".git", "vendor", "testdata", "node_modules":
-		return true
-	default:
-		return false
-	}
+	return name == ".git" || name == "vendor" || name == "testdata" || name == "node_modules"
 }
 
 func parseGoModPath(goModFile string) (string, error) {
@@ -313,16 +330,9 @@ func parseGoModPath(goModFile string) (string, error) {
 
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if idx := strings.Index(line, "//"); idx >= 0 {
-			line = line[:idx]
-		}
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "module") {
-			continue
-		}
-		rest := line[len("module"):]
-		if len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
+		line, _, _ := strings.Cut(scanner.Text(), "//")
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module")
+		if !ok || len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
 			continue
 		}
 		mod := strings.TrimSpace(rest)
@@ -333,28 +343,20 @@ func parseGoModPath(goModFile string) (string, error) {
 		}
 		return mod, nil
 	}
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	return "", nil
+	return "", scanner.Err()
 }
 
 func findEnclosingModule(dir, root string, modPaths map[string]string) (string, string) {
-	curr := dir
-	for {
+	for curr := dir; ; {
 		if modPath, ok := modPaths[curr]; ok {
 			return curr, modPath
 		}
-		if curr == root {
-			break
-		}
 		parent := filepath.Dir(curr)
-		if parent == curr {
-			break
+		if curr == root || parent == curr {
+			return dir, ""
 		}
 		curr = parent
 	}
-	return dir, ""
 }
 
 func prepareGroup(g *moduleGroup) ([]depEdge, error) {
@@ -367,34 +369,29 @@ func prepareGroup(g *moduleGroup) ([]depEdge, error) {
 }
 
 func buildPackageReport(g *moduleGroup, edges []depEdge, scope, inDiff map[string]bool) PackageReport {
-	files := make([]depFile, 0)
+	var files []depFile
 	for _, pkg := range g.pkgs {
 		for _, f := range pkg.files {
-			if scope != nil && !scope[f.label] {
-				continue
+			if scope == nil || scope[f.label] {
+				files = append(files, depFile{label: f.label, inDiff: inDiff[f.label]})
 			}
-			files = append(files, depFile{
-				label:  f.label,
-				inDiff: inDiff[f.label],
-			})
 		}
 	}
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].label < files[j].label
+	slices.SortFunc(files, func(a, b depFile) int {
+		return cmp.Compare(a.label, b.label)
 	})
 
 	labels := make([]string, len(files))
 	for i, f := range files {
 		labels[i] = f.label
 	}
-	cycles := detectCycles(labels, edges)
 	structs, compositions, dependencies := analyzeStructs(g, scope)
 
 	return PackageReport{
 		Dir:          g.relDir,
 		DepGraph:     renderDepGraph(files, edges, scope != nil),
 		ClassDiagram: renderClassDiagram(structs, compositions, dependencies),
-		Cycles:       cycles,
+		Cycles:       detectCycles(labels, edges),
 	}
 }
 
@@ -426,15 +423,16 @@ func parseGroupPass1(g *moduleGroup) error {
 					for _, spec := range d.Specs {
 						switch s := spec.(type) {
 						case *ast.TypeSpec:
-							if s.Name != nil && s.Name.Name != "_" {
-								recordSymbol(s.Name.Name)
-								if st, ok := s.Type.(*ast.StructType); ok {
-									pkg.structs = append(pkg.structs, &parsedStruct{
-										file:       f,
-										name:       s.Name.Name,
-										structType: st,
-									})
-								}
+							if s.Name == nil || s.Name.Name == "_" {
+								continue
+							}
+							recordSymbol(s.Name.Name)
+							if st, ok := s.Type.(*ast.StructType); ok {
+								pkg.structs = append(pkg.structs, &parsedStruct{
+									file:       f,
+									name:       s.Name.Name,
+									structType: st,
+								})
 							}
 						case *ast.ValueSpec:
 							for _, name := range s.Names {
@@ -474,6 +472,7 @@ func resolveGroupImports(g *moduleGroup) {
 					continue
 				}
 				targetPkg := g.pkgByImportPath[impPath]
+				isOtherInternal := targetPkg != nil && targetPkg != pkg
 				var explicit string
 				if imp.Name != nil {
 					explicit = imp.Name.Name
@@ -481,11 +480,11 @@ func resolveGroupImports(g *moduleGroup) {
 
 				switch explicit {
 				case "_":
-					if targetPkg != nil && targetPkg != pkg {
+					if isOtherInternal {
 						f.blankImports = append(f.blankImports, targetPkg)
 					}
 				case ".":
-					if targetPkg != nil && targetPkg != pkg {
+					if isOtherInternal {
 						f.dotImports = append(f.dotImports, &internalImportRef{pkg: targetPkg})
 					}
 				default:
@@ -499,7 +498,7 @@ func resolveGroupImports(g *moduleGroup) {
 					}
 					if alias != "" {
 						f.allImportNames[alias] = struct{}{}
-						if targetPkg != nil && targetPkg != pkg {
+						if isOtherInternal {
 							f.internalImports[alias] = &internalImportRef{pkg: targetPkg}
 						}
 					}
@@ -512,8 +511,7 @@ func resolveGroupImports(g *moduleGroup) {
 func defaultImportAlias(impPath string) string {
 	base := path.Base(impPath)
 	if isVersionSegment(base) {
-		parent := path.Base(path.Dir(impPath))
-		if parent != "." && parent != "/" && parent != "" {
+		if parent := path.Base(path.Dir(impPath)); parent != "." && parent != "/" && parent != "" {
 			return parent
 		}
 	}
@@ -534,74 +532,43 @@ func isVersionSegment(seg string) bool {
 
 func assignStructClassNames(g *moduleGroup) {
 	multiPkg := len(g.pkgs) > 1
-	var pkgNameCounts map[string]int
-	if multiPkg {
-		pkgNameCounts = make(map[string]int, len(g.pkgs))
-		for _, pkg := range g.pkgs {
-			pkgNameCounts[pkg.pkgName]++
-		}
+	pkgNameCounts := make(map[string]int, len(g.pkgs))
+	for _, pkg := range g.pkgs {
+		pkgNameCounts[pkg.pkgName]++
 	}
 	for _, pkg := range g.pkgs {
 		prefix := ""
 		if multiPkg {
-			if pkgNameCounts[pkg.pkgName] == 1 && pkg.pkgName != "" {
-				prefix = sanitizeClassIdent(pkg.pkgName)
-			} else if pkg.relDir != "." && pkg.relDir != "" {
-				prefix = sanitizeClassIdent(pkg.relDir)
-			} else {
-				prefix = sanitizeClassIdent(pkg.pkgName)
+			name := pkg.pkgName
+			if (pkgNameCounts[name] > 1 || name == "") && pkg.relDir != "." && pkg.relDir != "" {
+				name = pkg.relDir
 			}
+			prefix = sanitizeClassIdent(name) + "_"
 		}
 		for _, st := range pkg.structs {
-			className := sanitizeClassIdent(st.name)
-			if prefix != "" {
-				className = prefix + "_" + className
-			}
-			g.structClassName[structKey{pkgDir: pkg.dir, name: st.name}] = className
+			g.structClassName[structKey{pkgDir: pkg.dir, name: st.name}] = prefix + sanitizeClassIdent(st.name)
 		}
 	}
-}
-
-func isClassIdentByte(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
 }
 
 func sanitizeClassIdent(s string) string {
 	if s == "" {
 		return "Type"
 	}
-	clean := true
-	for i := 0; i < len(s); i++ {
-		if !isClassIdentByte(s[i]) {
-			clean = false
-			break
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			return r
 		}
-	}
-	if clean {
-		return s
-	}
-	b := make([]byte, len(s))
-	for i := 0; i < len(s); i++ {
-		if isClassIdentByte(s[i]) {
-			b[i] = s[i]
-		} else {
-			b[i] = '_'
-		}
-	}
-	return string(b)
+		return '_'
+	}, s)
 }
 
 type scopeStack struct {
 	frames []map[string]struct{}
 }
 
-func (s *scopeStack) push() {
-	s.frames = append(s.frames, nil)
-}
-
-func (s *scopeStack) pop() {
-	s.frames = s.frames[:len(s.frames)-1]
-}
+func (s *scopeStack) push() { s.frames = append(s.frames, nil) }
+func (s *scopeStack) pop()  { s.frames = s.frames[:len(s.frames)-1] }
 
 func (s *scopeStack) declare(name string) {
 	if name == "" || name == "_" || len(s.frames) == 0 {
@@ -648,12 +615,21 @@ type refWalker struct {
 	edgeSyms map[edgeKey]map[string]struct{}
 }
 
+func addToSetMap[K comparable](m map[K]map[string]struct{}, k K, v string) {
+	set, ok := m[k]
+	if !ok {
+		set = make(map[string]struct{})
+		m[k] = set
+	}
+	set[v] = struct{}{}
+}
+
 func sortedKeys(set map[string]struct{}) []string {
 	out := make([]string, 0, len(set))
 	for k := range set {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -662,14 +638,8 @@ func analyzeDependenciesPass2(g *moduleGroup) []depEdge {
 
 	for _, pkg := range g.pkgs {
 		for _, f := range pkg.files {
-			w := &refWalker{
-				pkg:      pkg,
-				file:     f,
-				edgeSyms: edgeSyms,
-			}
-			for _, decl := range f.astFile.Decls {
-				w.walkDecl(decl)
-			}
+			w := &refWalker{pkg: pkg, file: f, edgeSyms: edgeSyms}
+			walkNodes(w, f.astFile.Decls)
 
 			addFallbackImport := func(targetPkg *analyzedPkg) {
 				if len(targetPkg.files) == 0 {
@@ -700,17 +670,10 @@ func analyzeDependenciesPass2(g *moduleGroup) []depEdge {
 
 	edges := make([]depEdge, 0, len(edgeSyms))
 	for k, symSet := range edgeSyms {
-		edges = append(edges, depEdge{
-			from:    k.from,
-			to:      k.to,
-			symbols: sortedKeys(symSet),
-		})
+		edges = append(edges, depEdge{from: k.from, to: k.to, symbols: sortedKeys(symSet)})
 	}
-	sort.Slice(edges, func(i, j int) bool {
-		if edges[i].from != edges[j].from {
-			return edges[i].from < edges[j].from
-		}
-		return edges[i].to < edges[j].to
+	slices.SortFunc(edges, func(a, b depEdge) int {
+		return cmp.Or(cmp.Compare(a.from, b.from), cmp.Compare(a.to, b.to))
 	})
 	return edges
 }
@@ -719,69 +682,61 @@ func (w *refWalker) addEdge(targetFile, symbol string) {
 	if targetFile == "" || targetFile == w.file.label {
 		return
 	}
-	k := edgeKey{from: w.file.label, to: targetFile}
-	set, ok := w.edgeSyms[k]
-	if !ok {
-		set = make(map[string]struct{})
-		w.edgeSyms[k] = set
-	}
-	set[symbol] = struct{}{}
+	addToSetMap(w.edgeSyms, edgeKey{from: w.file.label, to: targetFile}, symbol)
 }
 
-func (w *refWalker) walkDecl(decl ast.Decl) {
-	switch d := decl.(type) {
-	case *ast.GenDecl:
-		for _, spec := range d.Specs {
-			switch s := spec.(type) {
-			case *ast.TypeSpec:
-				if s.Name != nil {
-					w.scopes.declare(s.Name.Name)
-				}
-				if s.TypeParams != nil {
-					w.scopes.push()
-					w.scopes.declareFields(s.TypeParams)
-					w.walkFieldTypes(s.TypeParams)
-					w.walkExpr(s.Type)
-					w.scopes.pop()
-				} else {
-					w.walkExpr(s.Type)
-				}
-			case *ast.ValueSpec:
-				w.walkExpr(s.Type)
-				for _, val := range s.Values {
-					w.walkExpr(val)
-				}
-				for _, name := range s.Names {
-					if name != nil {
-						w.scopes.declare(name.Name)
-					}
-				}
+func (w *refWalker) scoped(fn func()) {
+	w.scopes.push()
+	fn()
+	w.scopes.pop()
+}
+
+func (w *refWalker) walk(nodes ...ast.Node) {
+	for _, n := range nodes {
+		if n != nil {
+			ast.Walk(w, n)
+		}
+	}
+}
+
+func walkNodes[T ast.Node](w *refWalker, nodes []T) {
+	for _, n := range nodes {
+		w.walk(n)
+	}
+}
+
+func (w *refWalker) walkFieldTypes(fields *ast.FieldList) {
+	if fields == nil {
+		return
+	}
+	for _, f := range fields.List {
+		w.walk(f.Type)
+	}
+}
+
+func (w *refWalker) walkFunc(ft *ast.FuncType, body *ast.BlockStmt) {
+	if ft != nil {
+		w.scopes.declareFields(ft.TypeParams)
+		w.walkFieldTypes(ft.TypeParams)
+		w.walkFieldTypes(ft.Params)
+		w.walkFieldTypes(ft.Results)
+		w.scopes.declareFields(ft.Params)
+		w.scopes.declareFields(ft.Results)
+	}
+	if body != nil {
+		walkNodes(w, body.List)
+	}
+}
+
+func (w *refWalker) walkAssignLHS(define bool, lhs ...ast.Expr) {
+	for _, expr := range lhs {
+		if define {
+			if id, ok := expr.(*ast.Ident); ok {
+				w.scopes.declare(id.Name)
+				continue
 			}
 		}
-	case *ast.FuncDecl:
-		w.scopes.push()
-		if d.Recv != nil {
-			for _, field := range d.Recv.List {
-				w.walkReceiverType(field.Type)
-			}
-			w.scopes.declareFields(d.Recv)
-		}
-		if d.Type != nil {
-			if d.Type.TypeParams != nil {
-				w.scopes.declareFields(d.Type.TypeParams)
-				w.walkFieldTypes(d.Type.TypeParams)
-			}
-			w.walkFieldTypes(d.Type.Params)
-			w.walkFieldTypes(d.Type.Results)
-			w.scopes.declareFields(d.Type.Params)
-			w.scopes.declareFields(d.Type.Results)
-		}
-		if d.Body != nil {
-			for _, stmt := range d.Body.List {
-				w.walkStmt(stmt)
-			}
-		}
-		w.scopes.pop()
+		w.walk(expr)
 	}
 }
 
@@ -805,240 +760,140 @@ func (w *refWalker) walkReceiverType(expr ast.Expr) {
 			}
 			expr = e.X
 		default:
-			w.walkExpr(expr)
+			w.walk(expr)
 			return
 		}
 	}
 }
 
-func (w *refWalker) declareOrWalk(expr ast.Expr) {
-	if id, ok := expr.(*ast.Ident); ok {
-		w.scopes.declare(id.Name)
-	} else {
-		w.walkExpr(expr)
+func (w *refWalker) Visit(node ast.Node) ast.Visitor {
+	if node == nil {
+		return nil
 	}
-}
-
-func (w *refWalker) walkFieldTypes(fields *ast.FieldList) {
-	if fields == nil {
-		return
-	}
-	for _, f := range fields.List {
-		w.walkExpr(f.Type)
-	}
-}
-
-func (w *refWalker) walkStmt(stmt ast.Stmt) {
-	if stmt == nil {
-		return
-	}
-	switch s := stmt.(type) {
-	case *ast.DeclStmt:
-		w.walkDecl(s.Decl)
-	case *ast.LabeledStmt:
-		w.walkStmt(s.Stmt)
-	case *ast.ExprStmt:
-		w.walkExpr(s.X)
-	case *ast.SendStmt:
-		w.walkExpr(s.Chan)
-		w.walkExpr(s.Value)
-	case *ast.IncDecStmt:
-		w.walkExpr(s.X)
-	case *ast.AssignStmt:
-		for _, rhs := range s.Rhs {
-			w.walkExpr(rhs)
-		}
-		if s.Tok == token.DEFINE {
-			for _, lhs := range s.Lhs {
-				w.declareOrWalk(lhs)
-			}
-		} else {
-			for _, lhs := range s.Lhs {
-				w.walkExpr(lhs)
-			}
-		}
-	case *ast.GoStmt:
-		w.walkExpr(s.Call)
-	case *ast.DeferStmt:
-		w.walkExpr(s.Call)
-	case *ast.ReturnStmt:
-		for _, res := range s.Results {
-			w.walkExpr(res)
-		}
-	case *ast.BlockStmt:
-		w.scopes.push()
-		for _, sub := range s.List {
-			w.walkStmt(sub)
-		}
-		w.scopes.pop()
-	case *ast.IfStmt:
-		w.scopes.push()
-		w.walkStmt(s.Init)
-		w.walkExpr(s.Cond)
-		w.walkStmt(s.Body)
-		w.walkStmt(s.Else)
-		w.scopes.pop()
-	case *ast.CaseClause:
-		w.scopes.push()
-		for _, expr := range s.List {
-			w.walkExpr(expr)
-		}
-		for _, sub := range s.Body {
-			w.walkStmt(sub)
-		}
-		w.scopes.pop()
-	case *ast.SwitchStmt:
-		w.scopes.push()
-		w.walkStmt(s.Init)
-		w.walkExpr(s.Tag)
-		w.walkStmt(s.Body)
-		w.scopes.pop()
-	case *ast.TypeSwitchStmt:
-		w.scopes.push()
-		w.walkStmt(s.Init)
-		w.walkStmt(s.Assign)
-		w.walkStmt(s.Body)
-		w.scopes.pop()
-	case *ast.CommClause:
-		w.scopes.push()
-		w.walkStmt(s.Comm)
-		for _, sub := range s.Body {
-			w.walkStmt(sub)
-		}
-		w.scopes.pop()
-	case *ast.SelectStmt:
-		w.walkStmt(s.Body)
-	case *ast.ForStmt:
-		w.scopes.push()
-		w.walkStmt(s.Init)
-		w.walkExpr(s.Cond)
-		w.walkStmt(s.Post)
-		w.walkStmt(s.Body)
-		w.scopes.pop()
-	case *ast.RangeStmt:
-		w.scopes.push()
-		w.walkExpr(s.X)
-		if s.Tok == token.DEFINE {
-			w.declareOrWalk(s.Key)
-			w.declareOrWalk(s.Value)
-		} else {
-			w.walkExpr(s.Key)
-			w.walkExpr(s.Value)
-		}
-		w.walkStmt(s.Body)
-		w.scopes.pop()
-	}
-}
-
-func (w *refWalker) walkExpr(expr ast.Expr) {
-	if expr == nil {
-		return
-	}
-	switch e := expr.(type) {
-	case *ast.Ident:
-		w.handleIdent(e.Name)
-	case *ast.Ellipsis:
-		w.walkExpr(e.Elt)
-	case *ast.FuncLit:
-		w.scopes.push()
-		if e.Type != nil {
-			w.walkFieldTypes(e.Type.Params)
-			w.walkFieldTypes(e.Type.Results)
-			w.scopes.declareFields(e.Type.Params)
-			w.scopes.declareFields(e.Type.Results)
-		}
-		if e.Body != nil {
-			for _, sub := range e.Body.List {
-				w.walkStmt(sub)
-			}
-		}
-		w.scopes.pop()
-	case *ast.CompositeLit:
-		w.walkExpr(e.Type)
-		for _, elt := range e.Elts {
-			w.walkExpr(elt)
-		}
-	case *ast.ParenExpr:
-		w.walkExpr(e.X)
-	case *ast.SelectorExpr:
-		if id, ok := e.X.(*ast.Ident); ok && !w.scopes.isShadowed(id.Name) {
-			if ref, isInternal := w.file.internalImports[id.Name]; isInternal {
-				if targetFile, exists := ref.pkg.topLevelSymbols[e.Sel.Name]; exists {
-					ref.matched = true
-					w.addEdge(targetFile, id.Name+"."+e.Sel.Name)
+	switch n := node.(type) {
+	case *ast.GenDecl:
+		for _, spec := range n.Specs {
+			switch s := spec.(type) {
+			case *ast.TypeSpec:
+				if s.Name != nil {
+					w.scopes.declare(s.Name.Name)
 				}
-				return
+				w.scoped(func() {
+					w.scopes.declareFields(s.TypeParams)
+					w.walkFieldTypes(s.TypeParams)
+					w.walk(s.Type)
+				})
+			case *ast.ValueSpec:
+				w.walk(s.Type)
+				walkNodes(w, s.Values)
+				for _, name := range s.Names {
+					if name != nil {
+						w.scopes.declare(name.Name)
+					}
+				}
+			}
+		}
+		return nil
+	case *ast.FuncDecl:
+		w.scoped(func() {
+			if n.Recv != nil {
+				for _, f := range n.Recv.List {
+					w.walkReceiverType(f.Type)
+				}
+				w.scopes.declareFields(n.Recv)
+			}
+			w.walkFunc(n.Type, n.Body)
+		})
+		return nil
+	case *ast.FuncLit:
+		w.scoped(func() { w.walkFunc(n.Type, n.Body) })
+		return nil
+	case *ast.FuncType:
+		if n != nil {
+			w.scoped(func() {
+				w.scopes.declareFields(n.TypeParams)
+				w.walkFieldTypes(n.TypeParams)
+				w.walkFieldTypes(n.Params)
+				w.walkFieldTypes(n.Results)
+			})
+		}
+		return nil
+	case *ast.LabeledStmt:
+		w.walk(n.Stmt)
+		return nil
+	case *ast.BranchStmt:
+		return nil
+	case *ast.AssignStmt:
+		walkNodes(w, n.Rhs)
+		w.walkAssignLHS(n.Tok == token.DEFINE, n.Lhs...)
+		return nil
+	case *ast.BlockStmt:
+		if n != nil {
+			w.scoped(func() { walkNodes(w, n.List) })
+		}
+		return nil
+	case *ast.IfStmt:
+		w.scoped(func() { w.walk(n.Init, n.Cond, n.Body, n.Else) })
+		return nil
+	case *ast.SwitchStmt:
+		w.scoped(func() { w.walk(n.Init, n.Tag, n.Body) })
+		return nil
+	case *ast.TypeSwitchStmt:
+		w.scoped(func() { w.walk(n.Init, n.Assign, n.Body) })
+		return nil
+	case *ast.ForStmt:
+		w.scoped(func() { w.walk(n.Init, n.Cond, n.Post, n.Body) })
+		return nil
+	case *ast.RangeStmt:
+		w.scoped(func() {
+			w.walk(n.X)
+			w.walkAssignLHS(n.Tok == token.DEFINE, n.Key, n.Value)
+			w.walk(n.Body)
+		})
+		return nil
+	case *ast.CaseClause:
+		w.scoped(func() { walkNodes(w, n.List); walkNodes(w, n.Body) })
+		return nil
+	case *ast.CommClause:
+		w.scoped(func() { w.walk(n.Comm); walkNodes(w, n.Body) })
+		return nil
+	case *ast.Ident:
+		w.handleIdent(n.Name)
+		return nil
+	case *ast.SelectorExpr:
+		if id, ok := n.X.(*ast.Ident); ok && !w.scopes.isShadowed(id.Name) {
+			if ref, isInternal := w.file.internalImports[id.Name]; isInternal {
+				if targetFile, exists := ref.pkg.topLevelSymbols[n.Sel.Name]; exists {
+					ref.matched = true
+					w.addEdge(targetFile, id.Name+"."+n.Sel.Name)
+				}
+				return nil
 			}
 			if _, isImport := w.file.allImportNames[id.Name]; isImport {
-				return
+				return nil
 			}
 		}
-		w.walkExpr(e.X)
-	case *ast.IndexExpr:
-		w.walkExpr(e.X)
-		w.walkExpr(e.Index)
-	case *ast.IndexListExpr:
-		w.walkExpr(e.X)
-		for _, idx := range e.Indices {
-			w.walkExpr(idx)
-		}
-	case *ast.SliceExpr:
-		w.walkExpr(e.X)
-		w.walkExpr(e.Low)
-		w.walkExpr(e.High)
-		w.walkExpr(e.Max)
-	case *ast.TypeAssertExpr:
-		w.walkExpr(e.X)
-		w.walkExpr(e.Type)
-	case *ast.CallExpr:
-		w.walkExpr(e.Fun)
-		for _, arg := range e.Args {
-			w.walkExpr(arg)
-		}
-	case *ast.StarExpr:
-		w.walkExpr(e.X)
-	case *ast.UnaryExpr:
-		w.walkExpr(e.X)
-	case *ast.BinaryExpr:
-		w.walkExpr(e.X)
-		w.walkExpr(e.Y)
+		w.walk(n.X)
+		return nil
 	case *ast.KeyValueExpr:
-		if _, isIdent := e.Key.(*ast.Ident); !isIdent {
-			w.walkExpr(e.Key)
+		if _, isIdent := n.Key.(*ast.Ident); !isIdent {
+			w.walk(n.Key)
 		}
-		w.walkExpr(e.Value)
-	case *ast.ArrayType:
-		w.walkExpr(e.Len)
-		w.walkExpr(e.Elt)
+		w.walk(n.Value)
+		return nil
 	case *ast.StructType:
-		w.walkFieldTypes(e.Fields)
-	case *ast.FuncType:
-		if e.TypeParams != nil {
-			w.scopes.push()
-			w.scopes.declareFields(e.TypeParams)
-			w.walkFieldTypes(e.TypeParams)
-			w.walkFieldTypes(e.Params)
-			w.walkFieldTypes(e.Results)
-			w.scopes.pop()
-		} else {
-			w.walkFieldTypes(e.Params)
-			w.walkFieldTypes(e.Results)
-		}
+		w.walkFieldTypes(n.Fields)
+		return nil
 	case *ast.InterfaceType:
-		w.walkFieldTypes(e.Methods)
-	case *ast.MapType:
-		w.walkExpr(e.Key)
-		w.walkExpr(e.Value)
-	case *ast.ChanType:
-		w.walkExpr(e.Value)
+		w.walkFieldTypes(n.Methods)
+		return nil
+	default:
+		return w
 	}
 }
 
 func (w *refWalker) handleIdent(name string) {
-	if name == "" || name == "_" {
-		return
-	}
-	if w.scopes.isShadowed(name) {
+	if name == "" || name == "_" || w.scopes.isShadowed(name) {
 		return
 	}
 	if _, isImport := w.file.allImportNames[name]; isImport {
@@ -1079,7 +934,7 @@ func detectCycles(nodes []string, edges []depEdge) [][]string {
 		adj[u] = append(adj[u], v)
 	}
 	for u := range adj {
-		sort.Ints(adj[u])
+		slices.Sort(adj[u])
 		adj[u] = slices.Compact(adj[u])
 	}
 
@@ -1103,10 +958,10 @@ func detectCycles(nodes []string, edges []depEdge) [][]string {
 	}
 
 	for sccIdx, scc := range sccs {
-		if len(scc) < 2 {
+		if len(scc) < 2 || len(cycles) >= maxCycles {
 			continue
 		}
-		sort.Ints(scc)
+		slices.Sort(scc)
 		mark := sccIdx + 1
 		for _, v := range scc {
 			sccMark[v] = mark
@@ -1142,16 +997,11 @@ func detectCycles(nodes []string, edges []depEdge) [][]string {
 						}
 						cycles = append(cycles, cycle)
 						found = true
-						if len(cycles) >= maxCycles {
-							break
-						}
-					} else if !blocked[w] {
-						if circuit(w) {
-							found = true
-						}
-						if len(cycles) >= maxCycles {
-							break
-						}
+					} else if !blocked[w] && circuit(w) {
+						found = true
+					}
+					if len(cycles) >= maxCycles {
+						break
 					}
 				}
 
@@ -1159,10 +1009,9 @@ func detectCycles(nodes []string, edges []depEdge) [][]string {
 					unblock(v)
 				} else {
 					for _, w := range adj[v] {
-						if sccMark[w] != mark || w < start {
-							continue
+						if sccMark[w] == mark && w >= start {
+							blockMap[w] = append(blockMap[w], v)
 						}
-						blockMap[w] = append(blockMap[w], v)
 					}
 				}
 				stack = stack[:len(stack)-1]
@@ -1171,14 +1020,9 @@ func detectCycles(nodes []string, edges []depEdge) [][]string {
 
 			circuit(start)
 		}
-		if len(cycles) >= maxCycles {
-			break
-		}
 	}
 
-	sort.Slice(cycles, func(i, j int) bool {
-		return slices.Compare(cycles[i], cycles[j]) < 0
-	})
+	slices.SortFunc(cycles, slices.Compare)
 	return cycles
 }
 
@@ -1204,13 +1048,9 @@ func tarjanSCC(n int, adj [][]int) [][]int {
 		for _, w := range adj[v] {
 			if indices[w] == -1 {
 				strongConnect(w)
-				if lowlink[w] < lowlink[v] {
-					lowlink[v] = lowlink[w]
-				}
+				lowlink[v] = min(lowlink[v], lowlink[w])
 			} else if onStack[w] {
-				if indices[w] < lowlink[v] {
-					lowlink[v] = indices[w]
-				}
+				lowlink[v] = min(lowlink[v], indices[w])
 			}
 		}
 
@@ -1229,7 +1069,7 @@ func tarjanSCC(n int, adj [][]int) [][]int {
 		}
 	}
 
-	for v := 0; v < n; v++ {
+	for v := range n {
 		if indices[v] == -1 {
 			strongConnect(v)
 		}
@@ -1238,22 +1078,15 @@ func tarjanSCC(n int, adj [][]int) [][]int {
 }
 
 func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []structRel, []structDep) {
-	structs := make([]structInfo, 0)
+	var structs []structInfo
 	scopedStructNames := make(map[string]bool)
 	compSet := make(map[structRel]struct{})
 	depMap := make(map[structRel]map[string]struct{})
 
 	addDep := func(from, to, label string) {
-		if from == to || to == "" {
-			return
+		if from != to && to != "" {
+			addToSetMap(depMap, structRel{from: from, to: to}, label)
 		}
-		rel := structRel{from: from, to: to}
-		labels, ok := depMap[rel]
-		if !ok {
-			labels = make(map[string]struct{})
-			depMap[rel] = labels
-		}
-		labels[label] = struct{}{}
 	}
 
 	for _, pkg := range g.pkgs {
@@ -1263,9 +1096,7 @@ func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []stru
 			}
 			className := g.structClassName[structKey{pkgDir: pkg.dir, name: ps.name}]
 			scopedStructNames[className] = true
-			info := structInfo{
-				className: className,
-			}
+			info := structInfo{className: className}
 			addComp := func(target string) {
 				compSet[structRel{from: className, to: target}] = struct{}{}
 			}
@@ -1283,7 +1114,6 @@ func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []stru
 						collectStructRefs(field.Type, pkg, ps.file, g, addComp, nil)
 						continue
 					}
-
 					for _, name := range field.Names {
 						info.fields = append(info.fields, structField{
 							exported: ast.IsExported(name.Name),
@@ -1291,7 +1121,6 @@ func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []stru
 							name:     name.Name,
 						})
 					}
-
 					fieldNames := field.Names
 					collectStructRefs(field.Type, pkg, ps.file, g, addComp, func(target string) {
 						for _, name := range fieldNames {
@@ -1317,47 +1146,35 @@ func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []stru
 				})
 			}
 
-			sort.Slice(info.methods, func(i, j int) bool {
-				return info.methods[i].name < info.methods[j].name
+			slices.SortFunc(info.methods, func(a, b structMethod) int {
+				return cmp.Compare(a.name, b.name)
 			})
 			structs = append(structs, info)
 		}
 	}
 
-	sort.Slice(structs, func(i, j int) bool {
-		return structs[i].className < structs[j].className
+	slices.SortFunc(structs, func(a, b structInfo) int {
+		return cmp.Compare(a.className, b.className)
 	})
 
 	compositions := make([]structRel, 0, len(compSet))
 	for rel := range compSet {
-		if !scopedStructNames[rel.from] || !scopedStructNames[rel.to] {
-			continue
+		if scopedStructNames[rel.from] && scopedStructNames[rel.to] {
+			compositions = append(compositions, rel)
 		}
-		compositions = append(compositions, rel)
 	}
-	sort.Slice(compositions, func(i, j int) bool {
-		if compositions[i].from != compositions[j].from {
-			return compositions[i].from < compositions[j].from
-		}
-		return compositions[i].to < compositions[j].to
+	slices.SortFunc(compositions, func(a, b structRel) int {
+		return cmp.Or(cmp.Compare(a.from, b.from), cmp.Compare(a.to, b.to))
 	})
 
 	dependencies := make([]structDep, 0, len(depMap))
 	for rel, labelSet := range depMap {
-		if !scopedStructNames[rel.from] || !scopedStructNames[rel.to] {
-			continue
+		if scopedStructNames[rel.from] && scopedStructNames[rel.to] {
+			dependencies = append(dependencies, structDep{from: rel.from, to: rel.to, labels: sortedKeys(labelSet)})
 		}
-		dependencies = append(dependencies, structDep{
-			from:   rel.from,
-			to:     rel.to,
-			labels: sortedKeys(labelSet),
-		})
 	}
-	sort.Slice(dependencies, func(i, j int) bool {
-		if dependencies[i].from != dependencies[j].from {
-			return dependencies[i].from < dependencies[j].from
-		}
-		return dependencies[i].to < dependencies[j].to
+	slices.SortFunc(dependencies, func(a, b structDep) int {
+		return cmp.Or(cmp.Compare(a.from, b.from), cmp.Compare(a.to, b.to))
 	})
 
 	return structs, compositions, dependencies
@@ -1367,75 +1184,57 @@ func collectStructRefs(expr ast.Expr, pkg *analyzedPkg, file *analyzedFile, g *m
 	if expr == nil {
 		return
 	}
-	switch e := expr.(type) {
-	case *ast.Ident:
-		if onDirect == nil {
-			return
-		}
-		if className, ok := g.structClassName[structKey{pkgDir: pkg.dir, name: e.Name}]; ok {
-			onDirect(className)
-			return
-		}
-		if ast.IsExported(e.Name) {
-			for _, ref := range file.dotImports {
-				if className, ok := g.structClassName[structKey{pkgDir: ref.pkg.dir, name: e.Name}]; ok {
-					onDirect(className)
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch e := n.(type) {
+		case *ast.Ident:
+			if onDirect == nil {
+				return false
+			}
+			if className, ok := g.structClassName[structKey{pkgDir: pkg.dir, name: e.Name}]; ok {
+				onDirect(className)
+				return false
+			}
+			if ast.IsExported(e.Name) {
+				for _, ref := range file.dotImports {
+					if className, ok := g.structClassName[structKey{pkgDir: ref.pkg.dir, name: e.Name}]; ok {
+						onDirect(className)
+					}
 				}
 			}
-		}
-	case *ast.SelectorExpr:
-		if onDirect == nil {
-			return
-		}
-		if id, ok := e.X.(*ast.Ident); ok {
-			if ref, isInternal := file.internalImports[id.Name]; isInternal {
-				if className, ok := g.structClassName[structKey{pkgDir: ref.pkg.dir, name: e.Sel.Name}]; ok {
-					onDirect(className)
+			return false
+		case *ast.SelectorExpr:
+			if onDirect != nil {
+				if id, ok := e.X.(*ast.Ident); ok {
+					if ref, isInternal := file.internalImports[id.Name]; isInternal {
+						if className, ok := g.structClassName[structKey{pkgDir: ref.pkg.dir, name: e.Sel.Name}]; ok {
+							onDirect(className)
+						}
+					}
 				}
 			}
-		}
-	case *ast.StarExpr:
-		collectStructRefs(e.X, pkg, file, g, onDirect, onFunc)
-	case *ast.ArrayType:
-		collectStructRefs(e.Elt, pkg, file, g, onDirect, onFunc)
-	case *ast.MapType:
-		collectStructRefs(e.Key, pkg, file, g, onDirect, onFunc)
-		collectStructRefs(e.Value, pkg, file, g, onDirect, onFunc)
-	case *ast.ChanType:
-		collectStructRefs(e.Value, pkg, file, g, onDirect, onFunc)
-	case *ast.Ellipsis:
-		collectStructRefs(e.Elt, pkg, file, g, onDirect, onFunc)
-	case *ast.ParenExpr:
-		collectStructRefs(e.X, pkg, file, g, onDirect, onFunc)
-	case *ast.IndexExpr:
-		collectStructRefs(e.X, pkg, file, g, onDirect, onFunc)
-		collectStructRefs(e.Index, pkg, file, g, onDirect, onFunc)
-	case *ast.IndexListExpr:
-		collectStructRefs(e.X, pkg, file, g, onDirect, onFunc)
-		for _, idx := range e.Indices {
-			collectStructRefs(idx, pkg, file, g, onDirect, onFunc)
-		}
-	case *ast.StructType:
-		if e.Fields != nil {
-			for _, f := range e.Fields.List {
-				collectStructRefs(f.Type, pkg, file, g, onDirect, onFunc)
+			return false
+		case *ast.ArrayType:
+			collectStructRefs(e.Elt, pkg, file, g, onDirect, onFunc)
+			return false
+		case *ast.Field:
+			collectStructRefs(e.Type, pkg, file, g, onDirect, onFunc)
+			return false
+		case *ast.FuncType:
+			if onFunc == nil {
+				return false
 			}
-		}
-	case *ast.FuncType:
-		if onFunc == nil {
-			return
-		}
-		if e.Params != nil {
-			for _, f := range e.Params.List {
-				collectStructRefs(f.Type, pkg, file, g, onFunc, onFunc)
+			for _, list := range []*ast.FieldList{e.Params, e.Results} {
+				if list != nil {
+					for _, f := range list.List {
+						collectStructRefs(f.Type, pkg, file, g, onFunc, onFunc)
+					}
+				}
 			}
+			return false
+		default:
+			return true
 		}
-		if e.Results != nil {
-			for _, f := range e.Results.List {
-				collectStructRefs(f.Type, pkg, file, g, onFunc, onFunc)
-			}
-		}
-	}
+	})
 }
 
 func unwrapTypeExpr(expr ast.Expr) ast.Expr {
@@ -1477,6 +1276,13 @@ func formatType(expr ast.Expr) string {
 	return sanitizeMermaidType(formatTypeExpr(expr, false))
 }
 
+func wrapGeneric(inGeneric bool, base, args string) string {
+	if inGeneric {
+		return base + "[" + args + "]"
+	}
+	return base + "~" + args + "~"
+}
+
 func formatTypeExpr(expr ast.Expr, inGeneric bool) string {
 	if expr == nil {
 		return ""
@@ -1495,8 +1301,7 @@ func formatTypeExpr(expr ast.Expr, inGeneric bool) string {
 		}
 		return elt + "[" + formatArrayLen(e.Len) + "]"
 	case *ast.MapType:
-		key := formatTypeExpr(e.Key, true)
-		val := formatTypeExpr(e.Value, true)
+		key, val := formatTypeExpr(e.Key, true), formatTypeExpr(e.Value, true)
 		if inGeneric {
 			return "map[" + key + "]" + val
 		}
@@ -1519,22 +1324,13 @@ func formatTypeExpr(expr ast.Expr, inGeneric bool) string {
 	case *ast.Ellipsis:
 		return "..." + formatTypeExpr(e.Elt, inGeneric)
 	case *ast.IndexExpr:
-		base := formatTypeExpr(e.X, inGeneric)
-		idx := formatTypeExpr(e.Index, true)
-		if inGeneric {
-			return base + "[" + idx + "]"
-		}
-		return base + "~" + idx + "~"
+		return wrapGeneric(inGeneric, formatTypeExpr(e.X, inGeneric), formatTypeExpr(e.Index, true))
 	case *ast.IndexListExpr:
-		base := formatTypeExpr(e.X, inGeneric)
 		parts := make([]string, len(e.Indices))
 		for i, idx := range e.Indices {
 			parts[i] = formatTypeExpr(idx, true)
 		}
-		if inGeneric {
-			return base + "[" + strings.Join(parts, ", ") + "]"
-		}
-		return base + "~" + strings.Join(parts, ", ") + "~"
+		return wrapGeneric(inGeneric, formatTypeExpr(e.X, inGeneric), strings.Join(parts, ", "))
 	case *ast.ParenExpr:
 		return formatTypeExpr(e.X, inGeneric)
 	case *ast.UnaryExpr:
@@ -1588,11 +1384,7 @@ func formatReturns(fields *ast.FieldList) string {
 	var parts []string
 	for _, f := range fields.List {
 		t := formatType(f.Type)
-		if len(f.Names) <= 1 {
-			parts = append(parts, t)
-			continue
-		}
-		for range f.Names {
+		for range max(1, len(f.Names)) {
 			parts = append(parts, t)
 		}
 	}

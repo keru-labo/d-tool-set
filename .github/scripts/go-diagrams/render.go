@@ -7,22 +7,12 @@ import (
 
 const maxEdgeSymbols = 5
 
-var (
-	mermaidLabelReplacer = strings.NewReplacer(
-		"\r", "",
-		"\n", " ",
-		"\"", "&quot;",
-		"<", "&lt;",
-		">", "&gt;",
-	)
-	mermaidEdgeLabelReplacer = strings.NewReplacer(
-		"\r", "",
-		"\n", " ",
-		"\"", "&quot;",
-		"<", "&lt;",
-		">", "&gt;",
-		"|", "&#124;",
-	)
+var mermaidLabelReplacer = strings.NewReplacer(
+	"\r", "",
+	"\n", " ",
+	"\"", "&quot;",
+	"<", "&lt;",
+	">", "&gt;",
 )
 
 func renderDepGraph(files []depFile, edges []depEdge, scoped bool) string {
@@ -54,8 +44,8 @@ func renderDepGraph(files []depFile, edges []depEdge, scoped bool) string {
 			lines = append(lines, fmt.Sprintf("    %s --> %s", fromID, toID))
 			continue
 		}
-		label := formatEdgeSymbols(edge.symbols)
-		lines = append(lines, fmt.Sprintf("    %s -->|\"%s\"| %s", fromID, mermaidEdgeLabelReplacer.Replace(label), toID))
+		label := strings.ReplaceAll(mermaidLabelReplacer.Replace(formatEdgeSymbols(edge.symbols)), "|", "&#124;")
+		lines = append(lines, fmt.Sprintf("    %s -->|\"%s\"| %s", fromID, label, toID))
 	}
 
 	return strings.Join(lines, "\n")
@@ -89,7 +79,6 @@ func renderClassDiagram(structs []structInfo, compositions []structRel, dependen
 	for _, rel := range compositions {
 		lines = append(lines, fmt.Sprintf("    %s *-- %s", rel.from, rel.to))
 	}
-
 	for _, dep := range dependencies {
 		lines = append(lines, fmt.Sprintf("    %s ..> %s : %s", dep.from, dep.to, strings.Join(dep.labels, ", ")))
 	}

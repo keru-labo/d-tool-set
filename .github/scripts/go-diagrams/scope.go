@@ -7,40 +7,25 @@ import (
 )
 
 func GenerateScopedReport(root string, changedFiles []string) (RepoReport, error) {
-	cleanRoot, err := validateRoot(root)
-	if err != nil {
-		return RepoReport{}, err
-	}
-
 	changedSet := normalizeChangedGoPaths(changedFiles)
 	if len(changedSet) == 0 {
-		return RepoReport{Packages: []PackageReport{}}, nil
-	}
-
-	allowedDotDirs := collectAncestorDirs(changedSet)
-	groups, err := discoverGroups(cleanRoot, allowedDotDirs)
-	if err != nil {
-		return RepoReport{}, err
-	}
-
-	report := RepoReport{
-		Packages: make([]PackageReport, 0, len(groups)),
-	}
-	for _, g := range groups {
-		inDiff := groupChangedLabels(g, changedSet)
-		if len(inDiff) == 0 {
-			continue
-		}
-		allEdges, err := prepareGroup(g)
-		if err != nil {
+		if _, err := validateRoot(root); err != nil {
 			return RepoReport{}, err
 		}
-		scope := computeOneHopScope(inDiff, allEdges)
-		scopedEdges := filterEdgesToScope(allEdges, scope)
-		report.Packages = append(report.Packages, buildPackageReport(g, scopedEdges, scope, inDiff))
+		return RepoReport{Packages: []PackageReport{}}, nil
 	}
-
-	return report, nil
+	return collectRepoReport(root, collectAncestorDirs(changedSet), func(g *moduleGroup) (PackageReport, bool, error) {
+		inDiff := groupChangedLabels(g, changedSet)
+		if len(inDiff) == 0 {
+			return PackageReport{}, false, nil
+		}
+		edges, err := prepareGroup(g)
+		if err != nil {
+			return PackageReport{}, false, err
+		}
+		scope := computeOneHopScope(inDiff, edges)
+		return buildPackageReport(g, filterEdgesToScope(edges, scope), scope, inDiff), true, nil
+	})
 }
 
 func normalizeChangedGoPaths(changedFiles []string) map[string]struct{} {
@@ -59,21 +44,7 @@ func normalizeChangedGoPaths(changedFiles []string) map[string]struct{} {
 }
 
 func normalizeRepoPath(raw string) string {
-	p := strings.ReplaceAll(raw, "\\", "/")
-	for {
-		if strings.HasPrefix(p, "/") {
-			p = strings.TrimPrefix(p, "/")
-			continue
-		}
-		if strings.HasPrefix(p, "./") {
-			p = strings.TrimPrefix(p, "./")
-			continue
-		}
-		break
-	}
-	if p == "" {
-		return ""
-	}
+	p := strings.TrimLeft(strings.ReplaceAll(raw, "\\", "/"), "/")
 	p = path.Clean(p)
 	if p == "." || strings.HasPrefix(p, "..") {
 		return ""

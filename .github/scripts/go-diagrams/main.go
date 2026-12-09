@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -27,39 +26,38 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err    error
 	)
 	if *changedStdin {
-		data, readErr := io.ReadAll(stdin)
-		if readErr != nil {
-			_, _ = fmt.Fprintf(stderr, "error: read stdin: %v\n", readErr)
-			return 1
-		}
 		var changed []string
-		if unmarshalErr := json.Unmarshal(data, &changed); unmarshalErr != nil {
-			_, _ = fmt.Fprintf(stderr, "error: parse changed files JSON: %v\n", unmarshalErr)
-			return 1
+		if changed, err = readChangedJSON(stdin); err == nil {
+			report, err = GenerateScopedReport(*root, changed)
 		}
-		if changed == nil {
-			_, _ = fmt.Fprintf(stderr, "error: parse changed files JSON: expected JSON array\n")
-			return 1
-		}
-		report, err = GenerateScopedReport(*root, changed)
 	} else {
 		report, err = GenerateReport(*root)
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
+	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(report); err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: marshal report: %v\n", err)
-		return 1
-	}
-	if _, err := stdout.Write(buf.Bytes()); err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: write output: %v\n", err)
+		fmt.Fprintf(stderr, "error: marshal report: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+func readChangedJSON(r io.Reader) ([]string, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, fmt.Errorf("read stdin: %w", err)
+	}
+	var changed []string
+	if err := json.Unmarshal(data, &changed); err != nil {
+		return nil, fmt.Errorf("parse changed files JSON: %w", err)
+	}
+	if changed == nil {
+		return nil, fmt.Errorf("parse changed files JSON: expected JSON array")
+	}
+	return changed, nil
 }
