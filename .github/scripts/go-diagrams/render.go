@@ -61,6 +61,49 @@ func renderDepGraph(files []depFile, edges []depEdge, scoped bool) string {
 	return strings.Join(lines, "\n")
 }
 
+func renderClassDiagram(structs []structInfo, compositions []structRel, dependencies []structDep) string {
+	if len(structs) == 0 {
+		return ""
+	}
+
+	lines := []string{"classDiagram"}
+	for _, st := range structs {
+		if len(st.fields) == 0 && len(st.methods) == 0 {
+			lines = append(lines, fmt.Sprintf("    class %s", st.className))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("    class %s {", st.className))
+		for _, f := range st.fields {
+			lines = append(lines, fmt.Sprintf("        %s%s %s", visibilitySign(f.exported), f.typeStr, f.name))
+		}
+		for _, m := range st.methods {
+			sig := fmt.Sprintf("%s%s(%s)", visibilitySign(m.exported), m.name, m.params)
+			if m.returns != "" {
+				sig += " " + m.returns
+			}
+			lines = append(lines, "        "+sig)
+		}
+		lines = append(lines, "    }")
+	}
+
+	for _, rel := range compositions {
+		lines = append(lines, fmt.Sprintf("    %s *-- %s", rel.from, rel.to))
+	}
+
+	for _, dep := range dependencies {
+		lines = append(lines, fmt.Sprintf("    %s ..> %s : %s", dep.from, dep.to, strings.Join(dep.labels, ", ")))
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func visibilitySign(exported bool) string {
+	if exported {
+		return "+"
+	}
+	return "-"
+}
+
 func formatEdgeSymbols(symbols []string) string {
 	if len(symbols) <= maxEdgeSymbols {
 		return strings.Join(symbols, ", ")
