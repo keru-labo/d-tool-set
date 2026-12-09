@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,17 +65,11 @@ func TestFileCacheSaveLoad(t *testing.T) {
 	cache := FileCache{Dir: dir}
 	key := "deadbeef"
 
-	if _, ok, err := cache.Load(key); err != nil || ok {
-		t.Fatalf("initial Load = (_, %v, %v), want miss with nil error", ok, err)
+	if got, ok, err := cache.Load(key); err != nil || ok || got != nil {
+		t.Fatalf("initial Load = (%q, %v, %v), want (nil, false, nil)", got, ok, err)
 	}
 
-	want := Result{
-		File:     "/tmp/a.wav",
-		Start:    1.5,
-		End:      3.25,
-		Segments: []Segment{{Start: 1.5, End: 2.0, Text: "hello"}},
-		Text:     "hello",
-	}
+	want := []byte("{\"file\":\"/tmp/a.wav\",\"text\":\"hello\"}\n")
 	if err := cache.Save(key, want); err != nil {
 		t.Fatalf("Save error: %v", err)
 	}
@@ -93,21 +88,24 @@ func TestFileCacheSaveLoad(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Load after Save = (_, %v, %v), want hit", ok, err)
 	}
-	if got.File != want.File || got.Start != want.Start || got.End != want.End || got.Text != want.Text || len(got.Segments) != 1 || got.Segments[0] != want.Segments[0] {
-		t.Fatalf("Load mismatch: got %+v, want %+v", got, want)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("Load mismatch: got %q, want %q", got, want)
 	}
 
-	if err := os.WriteFile(cache.Path(key), []byte("{corrupt"), 0o644); err != nil {
-		t.Fatalf("write corrupt file: %v", err)
+	updated := []byte("{\"file\":\"/tmp/b.wav\",\"text\":\"updated\"}\n")
+	if err := cache.Save(key, updated); err != nil {
+		t.Fatalf("overwrite Save error: %v", err)
 	}
-	if _, ok, err := cache.Load(key); err != nil || ok {
-		t.Fatalf("corrupt cache Load = (_, %v, %v), want miss with nil error", ok, err)
+	got, ok, err = cache.Load(key)
+	if err != nil || !ok || !bytes.Equal(got, updated) {
+		t.Fatalf("Load after overwrite = (%q, %v, %v), want (%q, true, nil)", got, ok, err, updated)
 	}
 
-	if err := os.WriteFile(cache.Path(key), []byte("{}"), 0o644); err != nil {
-		t.Fatalf("write empty json file: %v", err)
+	dirKey := "is-a-dir"
+	if err := os.Mkdir(cache.Path(dirKey), 0o755); err != nil {
+		t.Fatalf("mkdir at cache path: %v", err)
 	}
-	if _, ok, err := cache.Load(key); err != nil || ok {
-		t.Fatalf("empty object cache Load = (_, %v, %v), want miss with nil error", ok, err)
+	if _, ok, err := cache.Load(dirKey); err == nil || ok {
+		t.Fatalf("Load on directory = (_, %v, %v), want error", ok, err)
 	}
 }
