@@ -6,6 +6,43 @@ import (
 	"strings"
 )
 
+func GenerateScopedReport(root string, changedFiles []string) (RepoReport, error) {
+	cleanRoot, err := validateRoot(root)
+	if err != nil {
+		return RepoReport{}, err
+	}
+
+	changedSet := normalizeChangedGoPaths(changedFiles)
+	if len(changedSet) == 0 {
+		return RepoReport{Packages: []PackageReport{}}, nil
+	}
+
+	allowedDotDirs := collectAncestorDirs(changedSet)
+	groups, err := discoverGroups(cleanRoot, allowedDotDirs)
+	if err != nil {
+		return RepoReport{}, err
+	}
+
+	report := RepoReport{
+		Packages: make([]PackageReport, 0, len(groups)),
+	}
+	for _, g := range groups {
+		inDiff := groupChangedLabels(g, changedSet)
+		if len(inDiff) == 0 {
+			continue
+		}
+		allEdges, err := prepareGroup(g)
+		if err != nil {
+			return RepoReport{}, err
+		}
+		scope := computeOneHopScope(inDiff, allEdges)
+		scopedEdges := filterEdgesToScope(allEdges, scope)
+		report.Packages = append(report.Packages, buildPackageReport(g, scopedEdges, scope, inDiff))
+	}
+
+	return report, nil
+}
+
 func normalizeChangedGoPaths(changedFiles []string) map[string]struct{} {
 	out := make(map[string]struct{})
 	for _, raw := range changedFiles {
