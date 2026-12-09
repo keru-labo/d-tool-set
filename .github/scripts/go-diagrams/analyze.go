@@ -1362,3 +1362,102 @@ func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []stru
 
 	return structs, compositions, dependencies
 }
+
+func collectStructRefs(expr ast.Expr, pkg *analyzedPkg, file *analyzedFile, g *moduleGroup, onDirect, onFunc func(string)) {
+	if expr == nil {
+		return
+	}
+	switch e := expr.(type) {
+	case *ast.Ident:
+		if onDirect == nil {
+			return
+		}
+		if className, ok := g.structClassName[structKey{pkgDir: pkg.dir, name: e.Name}]; ok {
+			onDirect(className)
+			return
+		}
+		if ast.IsExported(e.Name) {
+			for _, ref := range file.dotImports {
+				if className, ok := g.structClassName[structKey{pkgDir: ref.pkg.dir, name: e.Name}]; ok {
+					onDirect(className)
+				}
+			}
+		}
+	case *ast.SelectorExpr:
+		if onDirect == nil {
+			return
+		}
+		if id, ok := e.X.(*ast.Ident); ok {
+			if ref, isInternal := file.internalImports[id.Name]; isInternal {
+				if className, ok := g.structClassName[structKey{pkgDir: ref.pkg.dir, name: e.Sel.Name}]; ok {
+					onDirect(className)
+				}
+			}
+		}
+	case *ast.StarExpr:
+		collectStructRefs(e.X, pkg, file, g, onDirect, onFunc)
+	case *ast.ArrayType:
+		collectStructRefs(e.Elt, pkg, file, g, onDirect, onFunc)
+	case *ast.MapType:
+		collectStructRefs(e.Key, pkg, file, g, onDirect, onFunc)
+		collectStructRefs(e.Value, pkg, file, g, onDirect, onFunc)
+	case *ast.ChanType:
+		collectStructRefs(e.Value, pkg, file, g, onDirect, onFunc)
+	case *ast.Ellipsis:
+		collectStructRefs(e.Elt, pkg, file, g, onDirect, onFunc)
+	case *ast.ParenExpr:
+		collectStructRefs(e.X, pkg, file, g, onDirect, onFunc)
+	case *ast.IndexExpr:
+		collectStructRefs(e.X, pkg, file, g, onDirect, onFunc)
+		collectStructRefs(e.Index, pkg, file, g, onDirect, onFunc)
+	case *ast.IndexListExpr:
+		collectStructRefs(e.X, pkg, file, g, onDirect, onFunc)
+		for _, idx := range e.Indices {
+			collectStructRefs(idx, pkg, file, g, onDirect, onFunc)
+		}
+	case *ast.StructType:
+		if e.Fields != nil {
+			for _, f := range e.Fields.List {
+				collectStructRefs(f.Type, pkg, file, g, onDirect, onFunc)
+			}
+		}
+	case *ast.FuncType:
+		if onFunc == nil {
+			return
+		}
+		if e.Params != nil {
+			for _, f := range e.Params.List {
+				collectStructRefs(f.Type, pkg, file, g, onFunc, onFunc)
+			}
+		}
+		if e.Results != nil {
+			for _, f := range e.Results.List {
+				collectStructRefs(f.Type, pkg, file, g, onFunc, onFunc)
+			}
+		}
+	}
+}
+
+func unwrapTypeExpr(expr ast.Expr) ast.Expr {
+	for {
+		switch e := expr.(type) {
+		case *ast.StarExpr:
+			expr = e.X
+		case *ast.ParenExpr:
+			expr = e.X
+		case *ast.IndexExpr:
+			expr = e.X
+		case *ast.IndexListExpr:
+			expr = e.X
+		default:
+			return expr
+		}
+	}
+}
+
+func extractBaseTypeName(expr ast.Expr) string {
+	if id, ok := unwrapTypeExpr(expr).(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
