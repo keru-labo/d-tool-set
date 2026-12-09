@@ -23,17 +23,6 @@ func writeFiles(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-func findStruct(t *testing.T, pkg PackageReport, name string) StructNode {
-	t.Helper()
-	for _, s := range pkg.Structs {
-		if s.Name == name {
-			return s
-		}
-	}
-	t.Fatalf("struct %q not found in %+v", name, pkg.Structs)
-	return StructNode{}
-}
-
 func assertNoNullJSON(t *testing.T, raw string) {
 	t.Helper()
 	if strings.Contains(raw, ":null") {
@@ -41,7 +30,19 @@ func assertNoNullJSON(t *testing.T, raw string) {
 	}
 }
 
-func TestStructReportAndRelationships(t *testing.T) {
+func assertBalancedTildes(t *testing.T, diagram string) {
+	t.Helper()
+	for _, line := range strings.Split(diagram, "\n") {
+		if strings.Contains(line, "~~") {
+			t.Errorf("diagram line contains nested/empty tilde syntax %q in:\n%s", line, diagram)
+		}
+		if strings.Count(line, "~")%2 != 0 {
+			t.Errorf("diagram line has unbalanced tildes %q in:\n%s", line, diagram)
+		}
+	}
+}
+
+func TestClassDiagramAndMermaidTypeFormatting(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"go.mod": "module example.com/structs\n\ngo 1.22\n",
@@ -126,71 +127,135 @@ func (c *Container) Clone() *Container {
 		t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
 	}
 
-	wantEdges := []DepEdge{
-		{From: "methods.go", To: "types.go", Symbols: []string{"Container", "Event", "Payload"}},
+	wantStructFiles := []FileNode{
+		{Label: "types.go", Path: "types.go", InDiff: false},
 	}
-	if !reflect.DeepEqual(pkg.Edges, wantEdges) {
-		t.Errorf("Edges = %+v, want %+v", pkg.Edges, wantEdges)
-	}
-
-	container := findStruct(t, pkg, "Container")
-	if container.File != "types.go" || container.Path != "types.go" || container.InDiff {
-		t.Errorf("unexpected Container metadata: %+v", container)
-	}
-	wantFields := []StructField{
-		{Exported: true, Type: "*Base", Name: "Base"},
-		{Exported: true, Type: "[]Item", Name: "Items"},
-		{Exported: true, Type: "map[string]*Item", Name: "ByKey"},
-		{Exported: true, Type: "<-chan Event", Name: "Events"},
-		{Exported: true, Type: "chan<- Event", Name: "Out"},
-		{Exported: true, Type: "chan Event", Name: "Bi"},
-		{Exported: true, Type: "Box[Item]", Name: "Wrapped"},
-		{Exported: true, Type: "Pair[string, Item]", Name: "Mapped"},
-		{Exported: true, Type: "any", Name: "Meta"},
-		{Exported: true, Type: "interface", Name: "Reader"},
-		{Exported: true, Type: "struct", Name: "Inline"},
-		{Exported: true, Type: "func", Name: "OnNotify"},
-		{Exported: false, Type: "int", Name: "count"},
-	}
-	if !reflect.DeepEqual(container.Fields, wantFields) {
-		t.Errorf("Container.Fields =\n%+v\nwant:\n%+v", container.Fields, wantFields)
+	if !reflect.DeepEqual(pkg.StructFiles, wantStructFiles) {
+		t.Errorf("StructFiles = %+v, want %+v", pkg.StructFiles, wantStructFiles)
 	}
 
-	wantMethods := []StructMethod{
-		{Exported: true, Name: "Clone", Params: "", Returns: "*Container"},
-		{Exported: true, Name: "Count", Params: "", Returns: "int"},
-		{Exported: true, Name: "Emit", Params: "e Event", Returns: "Payload, bool, error"},
-		{Exported: true, Name: "Reset", Params: "", Returns: ""},
-	}
-	if !reflect.DeepEqual(container.Methods, wantMethods) {
-		t.Errorf("Container.Methods =\n%+v\nwant:\n%+v", container.Methods, wantMethods)
-	}
-
-	payload := findStruct(t, pkg, "Payload")
-	wantPayloadFields := []StructField{
-		{Exported: true, Type: "[4]byte", Name: "Raw"},
-	}
-	if !reflect.DeepEqual(payload.Fields, wantPayloadFields) {
-		t.Errorf("Payload.Fields = %+v, want %+v", payload.Fields, wantPayloadFields)
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["methods.go"]`,
+		`    f1["types.go"]`,
+		`    f0 -->|"Container, Event, Payload"| f1`,
+	}, "\n")
+	if pkg.DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
 	}
 
-	wantCompositions := []StructRel{
-		{From: "Container", To: "Base"},
-		{From: "Container", To: "Box"},
-		{From: "Container", To: "Event"},
-		{From: "Container", To: "Item"},
-		{From: "Container", To: "Pair"},
+	assertBalancedTildes(t, pkg.ClassDiagram)
+
+	for _, wantLine := range []string{
+		"classDiagram",
+		"    class Container {",
+		"        +*Base Base",
+		"        +Item[] Items",
+		"        +map~string, *Item~ ByKey",
+		"        +chan~Event~ Events",
+		"        +chan~Event~ Out",
+		"        +chan~Event~ Bi",
+		"        +Box~Item~ Wrapped",
+		"        +Pair~string, Item~ Mapped",
+		"        +any Meta",
+		"        +interface Reader",
+		"        +struct Inline",
+		"        +func OnNotify",
+		"        -int count",
+		"        +Clone() *Container",
+		"        +Count() int",
+		"        +Emit(e Event) Payload, bool, error",
+		"        +Reset()",
+		"    class Payload {",
+		"        +byte[4] Raw",
+		"    Container *-- Base",
+		"    Container *-- Box",
+		"    Container *-- Event",
+		"    Container *-- Item",
+		"    Container *-- Pair",
+		"    Container ..> Event : Emit",
+		"    Container ..> Payload : Emit, OnNotify",
+	} {
+		if !strings.Contains(pkg.ClassDiagram, wantLine) {
+			t.Errorf("ClassDiagram missing line %q:\n%s", wantLine, pkg.ClassDiagram)
+		}
 	}
-	if !reflect.DeepEqual(pkg.Compositions, wantCompositions) {
-		t.Errorf("Compositions = %+v, want %+v", pkg.Compositions, wantCompositions)
+}
+
+func TestNestedGenericsAvoidNestedTildes(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module example.com/nested\n\ngo 1.22\n",
+		"nested.go": `package nested
+
+type Box[T any] struct {
+	Val T
+}
+
+type Pair[K any, V any] struct {
+	K K
+	V V
+}
+
+type Complex struct {
+	NestedMap    map[string]map[int]struct{}
+	MapOfSlices  map[string][]map[int]string
+	MapOfChan    map[string]chan int
+	ChanOfMap    chan map[string]int
+	BoxOfMap     Box[map[string]int]
+	PairOfNested Pair[Box[int], map[string]chan bool]
+	SliceOfMaps  []map[string]struct{}
+}
+`,
+	})
+
+	report, err := GenerateReport(dir)
+	if err != nil {
+		t.Fatalf("GenerateReport failed: %v", err)
+	}
+	cd := report.Packages[0].ClassDiagram
+	assertBalancedTildes(t, cd)
+
+	for _, wantLine := range []string{
+		"        +map~string, map[int]struct~ NestedMap",
+		"        +map~string, map[int]string[]~ MapOfSlices",
+		"        +map~string, chan int~ MapOfChan",
+		"        +chan~map[string]int~ ChanOfMap",
+		"        +Box~map[string]int~ BoxOfMap",
+		"        +Pair~Box[int], map[string]chan bool~ PairOfNested",
+		"        +map~string, struct~[] SliceOfMaps",
+	} {
+		if !strings.Contains(cd, wantLine) {
+			t.Errorf("ClassDiagram missing %q:\n%s", wantLine, cd)
+		}
+	}
+}
+
+func TestRenderDepGraphEmptyEdgeSymbolsAndEscaping(t *testing.T) {
+	files := []FileNode{
+		{Label: `a"1.go`, Path: `a"1.go`, InDiff: true},
+		{Label: `b<2>.go`, Path: `b<2>.go`, InDiff: false},
+	}
+	edges := []depEdge{
+		{from: `a"1.go`, to: `b<2>.go`, symbols: nil},
+		{from: `b<2>.go`, to: `a"1.go`, symbols: []string{"S1", "S2", "S3", "S4", "S5", "S6"}},
 	}
 
-	wantDeps := []StructDep{
-		{From: "Container", To: "Event", Labels: []string{"Emit"}},
-		{From: "Container", To: "Payload", Labels: []string{"Emit", "OnNotify"}},
+	gotScoped := renderDepGraph(files, edges, true)
+	wantScoped := strings.Join([]string{
+		`graph LR`,
+		`    f0["a&quot;1.go"]`,
+		`    f1["b&lt;2&gt;.go [影響]"]`,
+		`    f0 --> f1`,
+		`    f1 -->|"S1, S2, S3, S4, ... (+2)"| f0`,
+	}, "\n")
+	if gotScoped != wantScoped {
+		t.Errorf("scoped DepGraph =\n%s\nwant:\n%s", gotScoped, wantScoped)
 	}
-	if !reflect.DeepEqual(pkg.Dependencies, wantDeps) {
-		t.Errorf("Dependencies = %+v, want %+v", pkg.Dependencies, wantDeps)
+
+	gotUnfiltered := renderDepGraph(files, edges, false)
+	if strings.Contains(gotUnfiltered, "[影響]") {
+		t.Errorf("unfiltered DepGraph must not contain [影響]:\n%s", gotUnfiltered)
 	}
 }
 
@@ -231,6 +296,12 @@ func TestNoStructsSerializesEmptyArraysNotNull(t *testing.T) {
 		t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr.String())
 	}
 	assertNoNullJSON(t, stdout.String())
+	if !strings.Contains(stdout.String(), `"structFiles":[]`) {
+		t.Errorf("expected empty structFiles array, got: %s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), `"cycles":[]`) {
+		t.Errorf("expected empty cycles array, got: %s", stdout.String())
+	}
 
 	var report RepoReport
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
@@ -240,12 +311,12 @@ func TestNoStructsSerializesEmptyArraysNotNull(t *testing.T) {
 		t.Fatalf("expected 1 package, got %d", len(report.Packages))
 	}
 	pkg := report.Packages[0]
-	if len(pkg.Structs) != 0 || len(pkg.Compositions) != 0 || len(pkg.Dependencies) != 0 || len(pkg.Edges) != 0 || len(pkg.Cycles) != 0 {
-		t.Errorf("expected empty slices, got %+v", pkg)
+	if pkg.ClassDiagram != "" || len(pkg.StructFiles) != 0 || len(pkg.Cycles) != 0 {
+		t.Errorf("expected empty classDiagram/structFiles/cycles, got %+v", pkg)
 	}
 }
 
-func TestEmptyStructFieldsAndMethodsSerializeAsEmptyArrays(t *testing.T) {
+func TestEmptyStructRendersCompactClassLine(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"go.mod":  "module example.com/empty\n\ngo 1.22\n",
@@ -258,8 +329,14 @@ func TestEmptyStructFieldsAndMethodsSerializeAsEmptyArrays(t *testing.T) {
 		t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr.String())
 	}
 	assertNoNullJSON(t, stdout.String())
-	if !strings.Contains(stdout.String(), `"fields":[]`) || !strings.Contains(stdout.String(), `"methods":[]`) {
-		t.Errorf("expected empty fields and methods arrays, got: %s", stdout.String())
+
+	var report RepoReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	wantClass := "classDiagram\n    class Marker"
+	if report.Packages[0].ClassDiagram != wantClass {
+		t.Errorf("ClassDiagram =\n%s\nwant:\n%s", report.Packages[0].ClassDiagram, wantClass)
 	}
 }
 
@@ -338,15 +415,15 @@ func useMany() int {
 		t.Fatalf("expected 1 package, got %d", len(report.Packages))
 	}
 
-	wantEdges := []DepEdge{
-		{
-			From:    "caller.go",
-			To:      "symbols.go",
-			Symbols: []string{"RealRef1", "RealRef2", "RealRef3", "RealRef4", "RealRef5", "RealRef6"},
-		},
-	}
-	if !reflect.DeepEqual(report.Packages[0].Edges, wantEdges) {
-		t.Errorf("Edges = %+v, want %+v", report.Packages[0].Edges, wantEdges)
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["caller.go"]`,
+		`    f1["shadowed.go"]`,
+		`    f2["symbols.go"]`,
+		`    f0 -->|"RealRef1, RealRef2, RealRef3, RealRef4, ... (+2)"| f2`,
+	}, "\n")
+	if report.Packages[0].DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", report.Packages[0].DepGraph, wantDepGraph)
 	}
 }
 
@@ -423,42 +500,42 @@ type Record struct {
 		t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
 	}
 
-	wantEdges := []DepEdge{
-		{From: "cmd/main.go", To: "pkg/boot/a.go", Symbols: []string{"import pkg/boot"}},
-		{From: "cmd/main.go", To: "pkg/dotpkg/dot.go", Symbols: []string{"DotValue"}},
-		{From: "cmd/main.go", To: "pkg/store/factory.go", Symbols: []string{"st.NewRecord"}},
-		{From: "cmd/main.go", To: "pkg/store/store.go", Symbols: []string{"st.Record", "st.Store"}},
-		{From: "pkg/store/factory.go", To: "pkg/store/store.go", Symbols: []string{"Record"}},
+	wantStructFiles := []FileNode{
+		{Label: "cmd/main.go", Path: "cmd/main.go", InDiff: false},
+		{Label: "pkg/store/store.go", Path: "pkg/store/store.go", InDiff: false},
 	}
-	if !reflect.DeepEqual(pkg.Edges, wantEdges) {
-		t.Errorf("Edges = %+v, want %+v", pkg.Edges, wantEdges)
+	if !reflect.DeepEqual(pkg.StructFiles, wantStructFiles) {
+		t.Errorf("StructFiles = %+v, want %+v", pkg.StructFiles, wantStructFiles)
 	}
 
-	appStruct := findStruct(t, pkg, "main_App")
-	if appStruct.File != "cmd/main.go" || appStruct.Path != "cmd/main.go" {
-		t.Errorf("unexpected main_App location: %+v", appStruct)
-	}
-	storeStruct := findStruct(t, pkg, "store_Store")
-	if storeStruct.File != "pkg/store/store.go" || storeStruct.Path != "pkg/store/store.go" {
-		t.Errorf("unexpected store_Store location: %+v", storeStruct)
-	}
-	recordStruct := findStruct(t, pkg, "store_Record")
-	if recordStruct.File != "pkg/store/store.go" || recordStruct.Path != "pkg/store/store.go" {
-		t.Errorf("unexpected store_Record location: %+v", recordStruct)
-	}
-
-	wantCompositions := []StructRel{
-		{From: "main_App", To: "store_Store"},
-	}
-	if !reflect.DeepEqual(pkg.Compositions, wantCompositions) {
-		t.Errorf("Compositions = %+v, want %+v", pkg.Compositions, wantCompositions)
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["cmd/main.go"]`,
+		`    f1["pkg/boot/a.go"]`,
+		`    f2["pkg/boot/b.go"]`,
+		`    f3["pkg/dotpkg/dot.go"]`,
+		`    f4["pkg/store/factory.go"]`,
+		`    f5["pkg/store/store.go"]`,
+		`    f0 -->|"import pkg/boot"| f1`,
+		`    f0 -->|"DotValue"| f3`,
+		`    f0 -->|"st.NewRecord"| f4`,
+		`    f0 -->|"st.Record, st.Store"| f5`,
+		`    f4 -->|"Record"| f5`,
+	}, "\n")
+	if pkg.DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
 	}
 
-	wantDeps := []StructDep{
-		{From: "main_App", To: "store_Record", Labels: []string{"Load"}},
-	}
-	if !reflect.DeepEqual(pkg.Dependencies, wantDeps) {
-		t.Errorf("Dependencies = %+v, want %+v", pkg.Dependencies, wantDeps)
+	for _, wantLine := range []string{
+		"    class main_App {",
+		"    class store_Store {",
+		"    class store_Record {",
+		"    main_App *-- store_Store",
+		"    main_App ..> store_Record : Load",
+	} {
+		if !strings.Contains(pkg.ClassDiagram, wantLine) {
+			t.Errorf("ClassDiagram missing %q:\n%s", wantLine, pkg.ClassDiagram)
+		}
 	}
 }
 
@@ -539,6 +616,10 @@ type B struct {
 	C C
 }
 
+type BExtra struct {
+	X int
+}
+
 func RunB() { RunC() }
 `,
 		"pkg/c.go": `package chain
@@ -579,40 +660,29 @@ func RunD() {}
 	if !reflect.DeepEqual(pkg.Files, wantFiles) {
 		t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
 	}
-
-	wantEdges := []DepEdge{
-		{From: "a.go", To: "b.go", Symbols: []string{"B", "RunB"}},
-		{From: "b.go", To: "c.go", Symbols: []string{"C", "RunC"}},
-	}
-	if !reflect.DeepEqual(pkg.Edges, wantEdges) {
-		t.Errorf("Edges = %+v, want %+v", pkg.Edges, wantEdges)
+	if !reflect.DeepEqual(pkg.StructFiles, wantFiles) {
+		t.Errorf("StructFiles (deduplicated & sorted) = %+v, want %+v", pkg.StructFiles, wantFiles)
 	}
 
-	gotStructNames := make([]string, len(pkg.Structs))
-	for i, s := range pkg.Structs {
-		gotStructNames[i] = s.Name
-	}
-	wantStructNames := []string{"A", "B", "C"}
-	if !reflect.DeepEqual(gotStructNames, wantStructNames) {
-		t.Errorf("Struct names = %v, want %v", gotStructNames, wantStructNames)
-	}
-
-	if findStruct(t, pkg, "A").InDiff {
-		t.Errorf("expected A.InDiff=false")
-	}
-	if !findStruct(t, pkg, "B").InDiff {
-		t.Errorf("expected B.InDiff=true")
-	}
-	if findStruct(t, pkg, "C").InDiff {
-		t.Errorf("expected C.InDiff=false")
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["a.go [影響]"]`,
+		`    f1["b.go"]`,
+		`    f2["c.go [影響]"]`,
+		`    f0 -->|"B, RunB"| f1`,
+		`    f1 -->|"C, RunC"| f2`,
+	}, "\n")
+	if pkg.DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
 	}
 
-	wantCompositions := []StructRel{
-		{From: "A", To: "B"},
-		{From: "B", To: "C"},
+	for _, want := range []string{"class A {", "class B {", "class BExtra {", "class C {", "A *-- B", "B *-- C"} {
+		if !strings.Contains(pkg.ClassDiagram, want) {
+			t.Errorf("ClassDiagram missing %q:\n%s", want, pkg.ClassDiagram)
+		}
 	}
-	if !reflect.DeepEqual(pkg.Compositions, wantCompositions) {
-		t.Errorf("Compositions = %+v, want %+v", pkg.Compositions, wantCompositions)
+	if strings.Contains(pkg.ClassDiagram, "class D") || strings.Contains(pkg.ClassDiagram, "C *-- D") {
+		t.Errorf("ClassDiagram should exclude out-of-scope D:\n%s", pkg.ClassDiagram)
 	}
 }
 
@@ -716,6 +786,12 @@ func (c *C) OmittedMethod() D {
 	return D{}
 }
 `,
+		"app/helper.go": `package app
+
+func Helper() {
+	_ = B{}
+}
+`,
 	})
 
 	report, err := GenerateScopedReport(dir, []string{"app/b.go"})
@@ -727,34 +803,23 @@ func (c *C) OmittedMethod() D {
 	}
 	pkg := report.Packages[0]
 
-	b := findStruct(t, pkg, "B")
-	if b.File != "b.go" || b.Path != "app/b.go" || !b.InDiff {
-		t.Errorf("unexpected B struct: %+v", b)
+	wantStructFiles := []FileNode{
+		{Label: "b.go", Path: "app/b.go", InDiff: true},
+		{Label: "c.go", Path: "app/c.go", InDiff: false},
 	}
-	c := findStruct(t, pkg, "C")
-	if c.File != "c.go" || c.Path != "app/c.go" || c.InDiff {
-		t.Errorf("unexpected C struct: %+v", c)
-	}
-	if len(pkg.Structs) != 2 {
-		t.Errorf("expected only B and C in structs, got %+v", pkg.Structs)
+	if !reflect.DeepEqual(pkg.StructFiles, wantStructFiles) {
+		t.Errorf("StructFiles = %+v, want %+v (helper.go has no structs)", pkg.StructFiles, wantStructFiles)
 	}
 
-	wantCMethods := []StructMethod{
-		{Exported: true, Name: "Kept", Params: "", Returns: ""},
-		{Exported: true, Name: "ToOutOfScope", Params: "", Returns: "D"},
+	for _, want := range []string{"class B {", "class C {", "+Kept()", "+ToOutOfScope() D", "B *-- C"} {
+		if !strings.Contains(pkg.ClassDiagram, want) {
+			t.Errorf("ClassDiagram missing %q:\n%s", want, pkg.ClassDiagram)
+		}
 	}
-	if !reflect.DeepEqual(c.Methods, wantCMethods) {
-		t.Errorf("C.Methods = %+v, want %+v (OmittedMethod from d.go must be excluded)", c.Methods, wantCMethods)
-	}
-
-	wantCompositions := []StructRel{
-		{From: "B", To: "C"},
-	}
-	if !reflect.DeepEqual(pkg.Compositions, wantCompositions) {
-		t.Errorf("Compositions = %+v, want %+v", pkg.Compositions, wantCompositions)
-	}
-	if len(pkg.Dependencies) != 0 {
-		t.Errorf("Dependencies = %+v, want empty (refs to out-of-scope D omitted)", pkg.Dependencies)
+	for _, unwanted := range []string{"class D", "OmittedMethod", "C *-- D", "C ..> D"} {
+		if strings.Contains(pkg.ClassDiagram, unwanted) {
+			t.Errorf("ClassDiagram unexpectedly contains %q:\n%s", unwanted, pkg.ClassDiagram)
+		}
 	}
 }
 
@@ -797,11 +862,14 @@ func TestScopedDotDirAndIgnoredDirs(t *testing.T) {
 	if !reflect.DeepEqual(pkg.Files, wantFiles) {
 		t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
 	}
-	wantEdges := []DepEdge{
-		{From: "a.go", To: "b.go", Symbols: []string{"B"}},
-	}
-	if !reflect.DeepEqual(pkg.Edges, wantEdges) {
-		t.Errorf("Edges = %+v, want %+v", pkg.Edges, wantEdges)
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["a.go"]`,
+		`    f1["b.go [影響]"]`,
+		`    f0 -->|"B"| f1`,
+	}, "\n")
+	if pkg.DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
 	}
 }
 
@@ -824,7 +892,7 @@ func TestScopedNoChangedGoFilesViaCLI(t *testing.T) {
 		{name: "only README", input: `["README.md"]`},
 		{name: "only test file", input: `["main_test.go"]`},
 		{name: "only ignored dirs", input: `["vendor/dep/dep.go","testdata/fixture.go",".git/a.go","node_modules/x/a.go"]`},
-		{name: "only deleted nonexistent go file", input: `["deleted.go",".github/scripts/go-diagrams/render.go"]`},
+		{name: "only deleted nonexistent go file", input: `["deleted.go",".github/scripts/go-diagrams/missing.go"]`},
 	}
 
 	for _, tc := range cases {
@@ -912,7 +980,7 @@ func TestRealRepoSmoke(t *testing.T) {
 		t.Skipf("transcribe package not found at %s: %v", transcribeDir, err)
 	}
 
-	t.Run("unfiltered report includes transcribe full graph and cycles", func(t *testing.T) {
+	t.Run("unfiltered report includes transcribe full Mermaid graphs and cycles", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		code := run([]string{"-root", repoRoot}, strings.NewReader(""), &stdout, &stderr)
 		if code != 0 {
@@ -953,37 +1021,36 @@ func TestRealRepoSmoke(t *testing.T) {
 		if !reflect.DeepEqual(transcribe.Files, wantFiles) {
 			t.Errorf("Files = %+v, want %+v", transcribe.Files, wantFiles)
 		}
-
-		wantEdges := []DepEdge{
-			{From: "cache.go", To: "pipeline.go", Symbols: []string{"Result", "Segment"}},
-			{From: "main.go", To: "pipeline.go", Symbols: []string{"Config", "ExecDeps", "TimeRange", "Transcribe"}},
-			{From: "main.go", To: "timecode.go", Symbols: []string{"ParseTimestamp"}},
-			{From: "pipeline.go", To: "cache.go", Symbols: []string{"CacheKeyInput", "ComputeCacheKey", "FileCache"}},
-			{From: "pipeline.go", To: "timecode.go", Symbols: []string{"RoundSeconds"}},
+		if strings.Contains(transcribe.DepGraph, "[影響]") {
+			t.Errorf("unfiltered DepGraph must not mark [影響]:\n%s", transcribe.DepGraph)
 		}
-		if !reflect.DeepEqual(transcribe.Edges, wantEdges) {
-			t.Errorf("Edges = %+v, want %+v", transcribe.Edges, wantEdges)
+		for _, want := range []string{
+			`graph LR`,
+			`f0["cache.go"]`,
+			`f1["main.go"]`,
+			`f2["pipeline.go"]`,
+			`f3["timecode.go"]`,
+			`f0 -->|"Result, Segment"| f2`,
+			`f1 -->|"Config, ExecDeps, TimeRange, Transcribe"| f2`,
+		} {
+			if !strings.Contains(transcribe.DepGraph, want) {
+				t.Errorf("DepGraph missing %q:\n%s", want, transcribe.DepGraph)
+			}
 		}
-
-		wantCompositions := []StructRel{
-			{From: "Config", To: "TimeRange"},
-			{From: "Result", To: "Segment"},
-			{From: "whisperItem", To: "whisperOffsets"},
-			{From: "whisperOutput", To: "whisperItem"},
-		}
-		if !reflect.DeepEqual(transcribe.Compositions, wantCompositions) {
-			t.Errorf("Compositions = %+v, want %+v", transcribe.Compositions, wantCompositions)
-		}
-
-		wantDeps := []StructDep{
-			{From: "FileCache", To: "Result", Labels: []string{"Load", "Save"}},
-		}
-		if !reflect.DeepEqual(transcribe.Dependencies, wantDeps) {
-			t.Errorf("Dependencies = %+v, want %+v", transcribe.Dependencies, wantDeps)
+		assertBalancedTildes(t, transcribe.ClassDiagram)
+		for _, want := range []string{
+			"classDiagram",
+			"Config *-- TimeRange",
+			"Result *-- Segment",
+			"FileCache ..> Result : Load, Save",
+		} {
+			if !strings.Contains(transcribe.ClassDiagram, want) {
+				t.Errorf("ClassDiagram missing %q:\n%s", want, transcribe.ClassDiagram)
+			}
 		}
 	})
 
-	t.Run("scoped report on transcribe/main.go excludes cache.go and breaks cycle", func(t *testing.T) {
+	t.Run("scoped report on transcribe/main.go marks impact nodes and excludes cache.go", func(t *testing.T) {
 		report, err := GenerateScopedReport(repoRoot, []string{"plugins/d-tool-set/tools/transcribe/main.go"})
 		if err != nil {
 			t.Fatalf("GenerateScopedReport failed: %v", err)
@@ -1007,17 +1074,22 @@ func TestRealRepoSmoke(t *testing.T) {
 		if len(pkg.Cycles) != 0 {
 			t.Errorf("Cycles = %v, want empty", pkg.Cycles)
 		}
-
-		for _, s := range pkg.Structs {
-			if s.File == "cache.go" {
-				t.Errorf("unexpected cache.go struct in scoped report: %+v", s)
+		if !strings.Contains(pkg.DepGraph, `f0["main.go"]`) || !strings.Contains(pkg.DepGraph, `f1["pipeline.go [影響]"]`) {
+			t.Errorf("unexpected scoped DepGraph:\n%s", pkg.DepGraph)
+		}
+		if strings.Contains(pkg.DepGraph, "cache.go") || strings.Contains(pkg.ClassDiagram, "FileCache") {
+			t.Errorf("cache.go should be excluded from scoped report")
+		}
+		for _, sf := range pkg.StructFiles {
+			if sf.Label == "cache.go" {
+				t.Errorf("unexpected cache.go in StructFiles: %+v", pkg.StructFiles)
 			}
 		}
 	})
 
-	t.Run("scoped report on .github/scripts/go-diagrams/main.go discovers dot-dir module and excludes transcribe", func(t *testing.T) {
+	t.Run("scoped report on .github/scripts/go-diagrams produces valid Mermaid without nested tildes", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		input := `[".github/scripts/go-diagrams/main.go"]`
+		input := `[".github/scripts/go-diagrams/main.go",".github/scripts/go-diagrams/analyze.go"]`
 		code := run([]string{"-root", repoRoot, "-changed-stdin"}, strings.NewReader(input), &stdout, &stderr)
 		if code != 0 {
 			t.Fatalf("CLI failed with code %d: %s", code, stderr.String())
@@ -1036,15 +1108,27 @@ func TestRealRepoSmoke(t *testing.T) {
 			t.Errorf("Dir = %q, want %q", pkg.Dir, ".github/scripts/go-diagrams")
 		}
 		wantFiles := []FileNode{
-			{Label: "analyze.go", Path: ".github/scripts/go-diagrams/analyze.go", InDiff: false},
+			{Label: "analyze.go", Path: ".github/scripts/go-diagrams/analyze.go", InDiff: true},
 			{Label: "main.go", Path: ".github/scripts/go-diagrams/main.go", InDiff: true},
+			{Label: "render.go", Path: ".github/scripts/go-diagrams/render.go", InDiff: false},
 			{Label: "scope.go", Path: ".github/scripts/go-diagrams/scope.go", InDiff: false},
 		}
 		if !reflect.DeepEqual(pkg.Files, wantFiles) {
 			t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
 		}
-		if len(pkg.Cycles) != 0 {
-			t.Errorf("expected go-diagrams package to be acyclic, got cycles %v", pkg.Cycles)
+		wantStructFiles := []FileNode{
+			{Label: "analyze.go", Path: ".github/scripts/go-diagrams/analyze.go", InDiff: true},
+		}
+		if !reflect.DeepEqual(pkg.StructFiles, wantStructFiles) {
+			t.Errorf("StructFiles = %+v, want %+v", pkg.StructFiles, wantStructFiles)
+		}
+		assertBalancedTildes(t, pkg.ClassDiagram)
+		if !strings.Contains(pkg.ClassDiagram, "map~edgeKey, map[string]struct~ edgeSyms") {
+			t.Errorf("expected refWalker.edgeSyms to format without nested tildes:\n%s", pkg.ClassDiagram)
+		}
+		wantCycles := [][]string{{"analyze.go", "render.go"}}
+		if !reflect.DeepEqual(pkg.Cycles, wantCycles) {
+			t.Errorf("Cycles = %v, want %v", pkg.Cycles, wantCycles)
 		}
 	})
 }

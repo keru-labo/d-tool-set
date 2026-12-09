@@ -124,26 +124,26 @@ func groupChangedLabels(g *moduleGroup, changedSet map[string]struct{}) map[stri
 	return inDiff
 }
 
-func computeOneHopScope(inDiff map[string]bool, edges []DepEdge) map[string]bool {
+func computeOneHopScope(inDiff map[string]bool, edges []depEdge) map[string]bool {
 	scope := make(map[string]bool, len(inDiff))
 	for label := range inDiff {
 		scope[label] = true
 	}
 	for _, e := range edges {
-		if inDiff[e.From] {
-			scope[e.To] = true
+		if inDiff[e.from] {
+			scope[e.to] = true
 		}
-		if inDiff[e.To] {
-			scope[e.From] = true
+		if inDiff[e.to] {
+			scope[e.from] = true
 		}
 	}
 	return scope
 }
 
-func filterEdgesToScope(edges []DepEdge, scope map[string]bool) []DepEdge {
-	filtered := make([]DepEdge, 0, len(edges))
+func filterEdgesToScope(edges []depEdge, scope map[string]bool) []depEdge {
+	filtered := make([]depEdge, 0, len(edges))
 	for _, e := range edges {
-		if scope[e.From] && scope[e.To] {
+		if scope[e.from] && scope[e.to] {
 			filtered = append(filtered, e)
 		}
 	}
