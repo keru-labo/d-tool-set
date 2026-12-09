@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -254,5 +257,88 @@ func TestRenderDepGraphEmptyEdgeSymbolsAndEscaping(t *testing.T) {
 	gotUnfiltered := renderDepGraph(files, edges, false)
 	if strings.Contains(gotUnfiltered, "[影響]") {
 		t.Errorf("unfiltered DepGraph must not contain [影響]:\n%s", gotUnfiltered)
+	}
+}
+
+func TestNestedModuleAndStandaloneDirectoryGrouping(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"modA/go.mod":        "module example.com/a\n\ngo 1.22\n",
+		"modA/a.go":          "package a\n\nfunc A() {}\n",
+		"modA/submod/go.mod": "module example.com/sub\n\ngo 1.22\n",
+		"modA/submod/s.go":   "package sub\n\nfunc S() {}\n",
+		"standalone/solo.go": "package solo\n\nfunc Solo() {}\n",
+	})
+
+	report, err := GenerateReport(dir)
+	if err != nil {
+		t.Fatalf("GenerateReport failed: %v", err)
+	}
+	gotDirs := make([]string, len(report.Packages))
+	for i, p := range report.Packages {
+		gotDirs[i] = p.Dir
+	}
+	wantDirs := []string{"modA", "modA/submod", "standalone"}
+	if !reflect.DeepEqual(gotDirs, wantDirs) {
+		t.Fatalf("got package dirs %v, want %v", gotDirs, wantDirs)
+	}
+}
+
+func TestNoStructsSerializesEmptyArraysNotNull(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod":  "module example.com/nostruct\n\ngo 1.22\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	})
+
+	stdout := mustRunCLI(t, []string{"-root", dir}, "")
+	assertNoNullJSON(t, stdout)
+	if !strings.Contains(stdout, `"cycles":[]`) {
+		t.Errorf("expected empty cycles array, got: %s", stdout)
+	}
+
+	var raw struct {
+		Packages []map[string]any `json:"packages"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &raw); err != nil {
+		t.Fatalf("unmarshal raw JSON: %v", err)
+	}
+	if len(raw.Packages) != 1 {
+		t.Fatalf("expected 1 package in raw JSON, got %d", len(raw.Packages))
+	}
+	keys := make([]string, 0, len(raw.Packages[0]))
+	for k := range raw.Packages[0] {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	wantKeys := []string{"classDiagram", "cycles", "depGraph", "dir"}
+	if !reflect.DeepEqual(keys, wantKeys) {
+		t.Errorf("package JSON keys = %v, want %v", keys, wantKeys)
+	}
+
+	var report RepoReport
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	pkg := report.Packages[0]
+	if pkg.ClassDiagram != "" || len(pkg.Cycles) != 0 {
+		t.Errorf("expected empty classDiagram/cycles, got %+v", pkg)
+	}
+}
+
+func TestEmptyStructRendersCompactClassLine(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod":  "module example.com/empty\n\ngo 1.22\n",
+		"main.go": "package main\n\ntype Marker struct{}\n",
+	})
+
+	report, err := GenerateReport(dir)
+	if err != nil {
+		t.Fatalf("GenerateReport failed: %v", err)
+	}
+	wantClass := "classDiagram\n    class Marker"
+	if report.Packages[0].ClassDiagram != wantClass {
+		t.Errorf("ClassDiagram =\n%s\nwant:\n%s", report.Packages[0].ClassDiagram, wantClass)
 	}
 }
