@@ -253,3 +253,61 @@ func assertFFmpegArgs(t *testing.T, argsLog string, wantPrefix []string) {
 		t.Errorf("ffmpeg args = %q, want prefix %q + output path", got, wantPrefix)
 	}
 }
+
+func mustRunCLI(t *testing.T, args []string) string {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	if code := run(args, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("run(%v) failed (code %d): %s", args, code, stderr.String())
+	}
+	return stdout.String()
+}
+
+type pipelineFixture struct {
+	dir       string
+	media     string
+	model     string
+	whisper   string
+	countFile string
+}
+
+func newPipelineFixture(t *testing.T, whisperExit int, trackCount bool) pipelineFixture {
+	t.Helper()
+	dir := t.TempDir()
+	media := filepath.Join(dir, "sample.wav")
+	writeTestWAV(t, media, 16000, 16000*3)
+	model := createDummyFile(t, dir, "ggml-test.bin")
+	var countFile string
+	if trackCount {
+		countFile = filepath.Join(dir, "count.txt")
+	}
+	return pipelineFixture{
+		dir:       dir,
+		media:     media,
+		model:     model,
+		whisper:   writeFakeWhisperScript(t, dir, countFile, whisperExit),
+		countFile: countFile,
+	}
+}
+
+func writeFakeFFmpegScript(t *testing.T, dir, argsLog, templateWAV string) string {
+	t.Helper()
+	var logLine string
+	if argsLog != "" {
+		logLine = fmt.Sprintf("printf '%%s\\n' \"$@\" > %q\n", argsLog)
+	}
+	fakeFFmpeg := filepath.Join(dir, "fake-ffmpeg")
+	ffmpegScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+%slast=""
+for arg in "$@"; do
+  last="$arg"
+done
+cp %q "$last"
+echo "ffmpeg stdout noise"
+`, logLine, templateWAV)
+	if err := os.WriteFile(fakeFFmpeg, []byte(ffmpegScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return fakeFFmpeg
+}
