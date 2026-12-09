@@ -7,6 +7,24 @@ import (
 
 const maxEdgeSymbols = 5
 
+var (
+	mermaidLabelReplacer = strings.NewReplacer(
+		"\r", "",
+		"\n", " ",
+		"\"", "&quot;",
+		"<", "&lt;",
+		">", "&gt;",
+	)
+	mermaidEdgeLabelReplacer = strings.NewReplacer(
+		"\r", "",
+		"\n", " ",
+		"\"", "&quot;",
+		"<", "&lt;",
+		">", "&gt;",
+		"|", "&#124;",
+	)
+)
+
 func renderDepGraph(files []depFile, edges []depEdge, scoped bool) string {
 	if len(files) == 0 {
 		return ""
@@ -23,7 +41,7 @@ func renderDepGraph(files []depFile, edges []depEdge, scoped bool) string {
 		if scoped && !file.inDiff {
 			label += " [影響]"
 		}
-		lines = append(lines, fmt.Sprintf("    %s[\"%s\"]", id, escapeMermaidLabel(label)))
+		lines = append(lines, fmt.Sprintf("    %s[\"%s\"]", id, mermaidLabelReplacer.Replace(label)))
 	}
 
 	for _, edge := range edges {
@@ -37,7 +55,7 @@ func renderDepGraph(files []depFile, edges []depEdge, scoped bool) string {
 			continue
 		}
 		label := formatEdgeSymbols(edge.symbols)
-		lines = append(lines, fmt.Sprintf("    %s -->|\"%s\"| %s", fromID, escapeMermaidEdgeLabel(label), toID))
+		lines = append(lines, fmt.Sprintf("    %s -->|\"%s\"| %s", fromID, mermaidEdgeLabelReplacer.Replace(label), toID))
 	}
 
 	return strings.Join(lines, "\n")
@@ -92,27 +110,4 @@ func formatEdgeSymbols(symbols []string) string {
 	}
 	shown := maxEdgeSymbols - 1
 	return fmt.Sprintf("%s, ... (+%d)", strings.Join(symbols[:shown], ", "), len(symbols)-shown)
-}
-
-func escapeMermaidLabel(s string) string {
-	replacer := strings.NewReplacer(
-		"\r", "",
-		"\n", " ",
-		"\"", "&quot;",
-		"<", "&lt;",
-		">", "&gt;",
-	)
-	return replacer.Replace(s)
-}
-
-func escapeMermaidEdgeLabel(s string) string {
-	replacer := strings.NewReplacer(
-		"\r", "",
-		"\n", " ",
-		"\"", "&quot;",
-		"<", "&lt;",
-		">", "&gt;",
-		"|", "&#124;",
-	)
-	return replacer.Replace(s)
 }

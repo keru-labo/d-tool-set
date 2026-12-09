@@ -2,7 +2,7 @@ package main
 
 import (
 	"path"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -40,9 +40,6 @@ func GenerateScopedReport(root string, changedFiles []string) (RepoReport, error
 		report.Packages = append(report.Packages, buildPackageReport(g, scopedEdges, scope, inDiff))
 	}
 
-	sort.Slice(report.Packages, func(i, j int) bool {
-		return report.Packages[i].Dir < report.Packages[j].Dir
-	})
 	return report, nil
 }
 
@@ -50,13 +47,10 @@ func normalizeChangedGoPaths(changedFiles []string) map[string]struct{} {
 	out := make(map[string]struct{})
 	for _, raw := range changedFiles {
 		p := normalizeRepoPath(raw)
-		if p == "" {
+		if p == "" || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			continue
 		}
-		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
-			continue
-		}
-		if hasAlwaysIgnoredSegment(p) {
+		if slices.ContainsFunc(strings.Split(p, "/"), isAlwaysIgnoredDir) {
 			continue
 		}
 		out[p] = struct{}{}
@@ -87,26 +81,11 @@ func normalizeRepoPath(raw string) string {
 	return p
 }
 
-func hasAlwaysIgnoredSegment(slashPath string) bool {
-	for _, seg := range strings.Split(slashPath, "/") {
-		if isAlwaysIgnoredDir(seg) {
-			return true
-		}
-	}
-	return false
-}
-
 func collectAncestorDirs(paths map[string]struct{}) map[string]struct{} {
 	ancestors := make(map[string]struct{})
 	for p := range paths {
-		dir := path.Dir(p)
-		for dir != "." && dir != "/" && dir != "" {
+		for dir := path.Dir(p); dir != "." && dir != "/" && dir != ""; dir = path.Dir(dir) {
 			ancestors[dir] = struct{}{}
-			next := path.Dir(dir)
-			if next == dir {
-				break
-			}
-			dir = next
 		}
 	}
 	return ancestors
@@ -114,8 +93,8 @@ func collectAncestorDirs(paths map[string]struct{}) map[string]struct{} {
 
 func groupChangedLabels(g *moduleGroup, changedSet map[string]struct{}) map[string]bool {
 	inDiff := make(map[string]bool)
-	for _, dir := range g.pkgDirs {
-		for _, f := range g.pkgs[dir].files {
+	for _, pkg := range g.pkgs {
+		for _, f := range pkg.files {
 			if _, ok := changedSet[f.repoPath]; ok {
 				inDiff[f.label] = true
 			}
