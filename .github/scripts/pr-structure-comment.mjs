@@ -1,7 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const GO_DIAGRAMS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'go-diagrams');
 
 export const COMMENT_MARKER = '<!-- pr-structure-diagram -->';
 
@@ -436,6 +439,36 @@ function readTrackedFiles() {
   return stdout.split('\0').filter(Boolean);
 }
 
+export function collectGoDiagrams(rootDir = process.cwd(), changedPaths = []) {
+  const paths = Array.isArray(changedPaths) ? changedPaths : [];
+  const hasNonTestGo = paths.some(
+    (p) => typeof p === 'string' && p.endsWith('.go') && !p.endsWith('_test.go'),
+  );
+  if (!hasNonTestGo) {
+    return { packages: [] };
+  }
+
+  const stdout = execFileSync('go', ['run', '.', '-root', rootDir, '-changed-stdin'], {
+    cwd: GO_DIAGRAMS_DIR,
+    input: JSON.stringify(paths),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(`Invalid JSON output from go-diagrams: ${error.message}`);
+  }
+
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.packages)) {
+    throw new Error('Invalid go-diagrams output: expected an object with a packages array');
+  }
+
+  return parsed;
+}
+
 function parseNextLink(linkHeader) {
   if (!linkHeader) {
     return null;
@@ -518,12 +551,13 @@ async function main() {
   }
 
   const changedFileMap = buildChangedFileMap(rawPrFiles, prUrl);
+  const goReport = collectGoDiagrams(process.cwd(), [...changedFileMap.keys()]);
   const treeHtml = renderFileTree(
     buildFileTree([...trackedFiles, ...changedFileMap.keys()]),
     changedFileMap,
   );
   const stackText = renderStackDiagram(openPrs, currentPr.number, defaultBranch);
-  const body = renderCommentBody({ treeHtml, stackText });
+  const body = renderCommentBody({ treeHtml, stackText, goReport });
 
   const existing = findExistingComment(rawComments, COMMENT_MARKER);
   if (existing && existing.body === body) {
