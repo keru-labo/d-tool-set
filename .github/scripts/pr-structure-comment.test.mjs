@@ -494,3 +494,90 @@ test('renderCommentBody hides Go sections when goReport is undefined, null, or h
   assert.equal(withoutReport.includes('## 型の図'), false);
 });
 
+test('renderCommentBody and renderGoDiagramSections render a single Go package with Mermaid blocks, scope note, plain cycles, and no diagram links', () => {
+  const goReport = {
+    packages: [
+      {
+        dir: 'plugins/d-tool-set/tools/transcribe',
+        depGraph: [
+          'graph LR',
+          '    f0["cache.go"]',
+          '    f1["pipeline.go [影響]"]',
+          '    f0 -->|"Pipeline"| f1',
+          '    f1 -->|"Load"| f0',
+        ].join('\n'),
+        classDiagram: [
+          'classDiagram',
+          '    class Cache {',
+          '        -string dir',
+          '        +Load(key string) error',
+          '    }',
+          '    class Pipeline {',
+          '        +Run() error',
+          '    }',
+          '    Pipeline ..> Cache : Run',
+        ].join('\n'),
+        cycles: [['cache.go', 'pipeline.go']],
+      },
+    ],
+  };
+
+  const expectedSections = [
+    '## ファイル依存関係',
+    '',
+    '対象: `plugins/d-tool-set/tools/transcribe`',
+    '',
+    GO_DIAGRAM_SCOPE_NOTE,
+    '',
+    '```mermaid',
+    'graph LR',
+    '    f0["cache.go"]',
+    '    f1["pipeline.go [影響]"]',
+    '    f0 -->|"Pipeline"| f1',
+    '    f1 -->|"Load"| f0',
+    '```',
+    '',
+    '循環依存を検出: `cache.go` ⇄ `pipeline.go`',
+    '',
+    '## 型の図',
+    '',
+    '```mermaid',
+    'classDiagram',
+    '    class Cache {',
+    '        -string dir',
+    '        +Load(key string) error',
+    '    }',
+    '    class Pipeline {',
+    '        +Run() error',
+    '    }',
+    '    Pipeline ..> Cache : Run',
+    '```',
+  ].join('\n');
+
+  assert.equal(renderGoDiagramSections(goReport), expectedSections);
+
+  const cacheUrl = buildDiffUrl(PR_URL, 'plugins/d-tool-set/tools/transcribe/cache.go');
+  const treeHtml = [
+    '.',
+    `└── <a href="${cacheUrl}">cache.go ◀ [M]</a>`,
+  ].join('\n');
+  const baseBody = renderCommentBody({
+    stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
+    treeHtml,
+  });
+  const extendedBody = renderCommentBody({
+    stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
+    treeHtml,
+    goReport,
+  });
+
+  assert.equal(extendedBody, `${baseBody}\n\n${expectedSections}`);
+  assert.equal(extendedBody.startsWith(`${COMMENT_MARKER}\n`), true);
+  assert.deepEqual(
+    findExistingComment([
+      { id: 42, body: extendedBody, user: { login: 'github-actions[bot]' } },
+    ]),
+    { id: 42, body: extendedBody },
+  );
+});
+
