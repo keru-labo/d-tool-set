@@ -7,7 +7,7 @@ import (
 
 const maxEdgeSymbols = 5
 
-func renderDepGraph(files []FileNode, edges []depEdge, scoped bool) string {
+func renderDepGraph(files []depFile, edges []depEdge, scoped bool) string {
 	if len(files) == 0 {
 		return ""
 	}
@@ -18,9 +18,9 @@ func renderDepGraph(files []FileNode, edges []depEdge, scoped bool) string {
 
 	for i, file := range files {
 		id := fmt.Sprintf("f%d", i)
-		idByFile[file.Label] = id
-		label := file.Label
-		if scoped && !file.InDiff {
+		idByFile[file.label] = id
+		label := file.label
+		if scoped && !file.inDiff {
 			label += " [影響]"
 		}
 		lines = append(lines, fmt.Sprintf("    %s[\"%s\"]", id, escapeMermaidLabel(label)))

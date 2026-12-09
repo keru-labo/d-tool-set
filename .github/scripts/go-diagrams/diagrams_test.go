@@ -119,21 +119,6 @@ func (c *Container) Clone() *Container {
 		t.Errorf("expected dir '.', got %q", pkg.Dir)
 	}
 
-	wantFiles := []FileNode{
-		{Label: "methods.go", Path: "methods.go", InDiff: false},
-		{Label: "types.go", Path: "types.go", InDiff: false},
-	}
-	if !reflect.DeepEqual(pkg.Files, wantFiles) {
-		t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
-	}
-
-	wantStructFiles := []FileNode{
-		{Label: "types.go", Path: "types.go", InDiff: false},
-	}
-	if !reflect.DeepEqual(pkg.StructFiles, wantStructFiles) {
-		t.Errorf("StructFiles = %+v, want %+v", pkg.StructFiles, wantStructFiles)
-	}
-
 	wantDepGraph := strings.Join([]string{
 		`graph LR`,
 		`    f0["methods.go"]`,
@@ -232,9 +217,9 @@ type Complex struct {
 }
 
 func TestRenderDepGraphEmptyEdgeSymbolsAndEscaping(t *testing.T) {
-	files := []FileNode{
-		{Label: `a"1.go`, Path: `a"1.go`, InDiff: true},
-		{Label: `b<2>.go`, Path: `b<2>.go`, InDiff: false},
+	files := []depFile{
+		{label: `a"1.go`, inDiff: true},
+		{label: `b<2>.go`, inDiff: false},
 	}
 	edges := []depEdge{
 		{from: `a"1.go`, to: `b<2>.go`, symbols: nil},
@@ -296,11 +281,27 @@ func TestNoStructsSerializesEmptyArraysNotNull(t *testing.T) {
 		t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr.String())
 	}
 	assertNoNullJSON(t, stdout.String())
-	if !strings.Contains(stdout.String(), `"structFiles":[]`) {
-		t.Errorf("expected empty structFiles array, got: %s", stdout.String())
-	}
 	if !strings.Contains(stdout.String(), `"cycles":[]`) {
 		t.Errorf("expected empty cycles array, got: %s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), `"files"`) || strings.Contains(stdout.String(), `"structFiles"`) {
+		t.Errorf("expected JSON not to emit files or structFiles, got: %s", stdout.String())
+	}
+
+	var raw struct {
+		Packages []map[string]any `json:"packages"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal raw JSON: %v", err)
+	}
+	if len(raw.Packages) != 1 {
+		t.Fatalf("expected 1 package in raw JSON, got %d", len(raw.Packages))
+	}
+	if _, ok := raw.Packages[0]["files"]; ok {
+		t.Errorf("unexpected 'files' key in package JSON: %+v", raw.Packages[0])
+	}
+	if _, ok := raw.Packages[0]["structFiles"]; ok {
+		t.Errorf("unexpected 'structFiles' key in package JSON: %+v", raw.Packages[0])
 	}
 
 	var report RepoReport
@@ -311,8 +312,8 @@ func TestNoStructsSerializesEmptyArraysNotNull(t *testing.T) {
 		t.Fatalf("expected 1 package, got %d", len(report.Packages))
 	}
 	pkg := report.Packages[0]
-	if pkg.ClassDiagram != "" || len(pkg.StructFiles) != 0 || len(pkg.Cycles) != 0 {
-		t.Errorf("expected empty classDiagram/structFiles/cycles, got %+v", pkg)
+	if pkg.ClassDiagram != "" || len(pkg.Cycles) != 0 {
+		t.Errorf("expected empty classDiagram/cycles, got %+v", pkg)
 	}
 }
 
@@ -488,26 +489,6 @@ type Record struct {
 	}
 	pkg := report.Packages[0]
 
-	wantFiles := []FileNode{
-		{Label: "cmd/main.go", Path: "cmd/main.go", InDiff: false},
-		{Label: "pkg/boot/a.go", Path: "pkg/boot/a.go", InDiff: false},
-		{Label: "pkg/boot/b.go", Path: "pkg/boot/b.go", InDiff: false},
-		{Label: "pkg/dotpkg/dot.go", Path: "pkg/dotpkg/dot.go", InDiff: false},
-		{Label: "pkg/store/factory.go", Path: "pkg/store/factory.go", InDiff: false},
-		{Label: "pkg/store/store.go", Path: "pkg/store/store.go", InDiff: false},
-	}
-	if !reflect.DeepEqual(pkg.Files, wantFiles) {
-		t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
-	}
-
-	wantStructFiles := []FileNode{
-		{Label: "cmd/main.go", Path: "cmd/main.go", InDiff: false},
-		{Label: "pkg/store/store.go", Path: "pkg/store/store.go", InDiff: false},
-	}
-	if !reflect.DeepEqual(pkg.StructFiles, wantStructFiles) {
-		t.Errorf("StructFiles = %+v, want %+v", pkg.StructFiles, wantStructFiles)
-	}
-
 	wantDepGraph := strings.Join([]string{
 		`graph LR`,
 		`    f0["cmd/main.go"]`,
@@ -652,18 +633,6 @@ func RunD() {}
 		t.Errorf("Dir = %q, want %q", pkg.Dir, "pkg")
 	}
 
-	wantFiles := []FileNode{
-		{Label: "a.go", Path: "pkg/a.go", InDiff: false},
-		{Label: "b.go", Path: "pkg/b.go", InDiff: true},
-		{Label: "c.go", Path: "pkg/c.go", InDiff: false},
-	}
-	if !reflect.DeepEqual(pkg.Files, wantFiles) {
-		t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
-	}
-	if !reflect.DeepEqual(pkg.StructFiles, wantFiles) {
-		t.Errorf("StructFiles (deduplicated & sorted) = %+v, want %+v", pkg.StructFiles, wantFiles)
-	}
-
 	wantDepGraph := strings.Join([]string{
 		`graph LR`,
 		`    f0["a.go [影響]"]`,
@@ -740,13 +709,16 @@ func TestScopedCycleDetection(t *testing.T) {
 			t.Fatalf("GenerateScopedReport failed: %v", err)
 		}
 		pkg := report.Packages[0]
-		wantFiles := []FileNode{
-			{Label: "a.go", Path: "a.go", InDiff: true},
-			{Label: "b.go", Path: "b.go", InDiff: false},
-			{Label: "d.go", Path: "d.go", InDiff: false},
-		}
-		if !reflect.DeepEqual(pkg.Files, wantFiles) {
-			t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
+		wantDepGraph := strings.Join([]string{
+			`graph LR`,
+			`    f0["a.go"]`,
+			`    f1["b.go [影響]"]`,
+			`    f2["d.go [影響]"]`,
+			`    f0 -->|"B"| f1`,
+			`    f2 -->|"A"| f0`,
+		}, "\n")
+		if pkg.DepGraph != wantDepGraph {
+			t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
 		}
 		if len(pkg.Cycles) != 0 {
 			t.Errorf("expected broken 4-cycle to report no cycles, got %v", pkg.Cycles)
@@ -803,12 +775,16 @@ func Helper() {
 	}
 	pkg := report.Packages[0]
 
-	wantStructFiles := []FileNode{
-		{Label: "b.go", Path: "app/b.go", InDiff: true},
-		{Label: "c.go", Path: "app/c.go", InDiff: false},
-	}
-	if !reflect.DeepEqual(pkg.StructFiles, wantStructFiles) {
-		t.Errorf("StructFiles = %+v, want %+v (helper.go has no structs)", pkg.StructFiles, wantStructFiles)
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["b.go"]`,
+		`    f1["c.go [影響]"]`,
+		`    f2["helper.go [影響]"]`,
+		`    f0 -->|"C"| f1`,
+		`    f2 -->|"B"| f0`,
+	}, "\n")
+	if pkg.DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
 	}
 
 	for _, want := range []string{"class B {", "class C {", "+Kept()", "+ToOutOfScope() D", "B *-- C"} {
@@ -854,13 +830,6 @@ func TestScopedDotDirAndIgnoredDirs(t *testing.T) {
 	pkg := report.Packages[0]
 	if pkg.Dir != ".github/tool" {
 		t.Errorf("Dir = %q, want %q", pkg.Dir, ".github/tool")
-	}
-	wantFiles := []FileNode{
-		{Label: "a.go", Path: ".github/tool/a.go", InDiff: true},
-		{Label: "b.go", Path: ".github/tool/b.go", InDiff: false},
-	}
-	if !reflect.DeepEqual(pkg.Files, wantFiles) {
-		t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
 	}
 	wantDepGraph := strings.Join([]string{
 		`graph LR`,
@@ -1012,15 +981,6 @@ func TestRealRepoSmoke(t *testing.T) {
 			t.Errorf("got cycles %v, want %v", transcribe.Cycles, wantCycles)
 		}
 
-		wantFiles := []FileNode{
-			{Label: "cache.go", Path: "plugins/d-tool-set/tools/transcribe/cache.go", InDiff: false},
-			{Label: "main.go", Path: "plugins/d-tool-set/tools/transcribe/main.go", InDiff: false},
-			{Label: "pipeline.go", Path: "plugins/d-tool-set/tools/transcribe/pipeline.go", InDiff: false},
-			{Label: "timecode.go", Path: "plugins/d-tool-set/tools/transcribe/timecode.go", InDiff: false},
-		}
-		if !reflect.DeepEqual(transcribe.Files, wantFiles) {
-			t.Errorf("Files = %+v, want %+v", transcribe.Files, wantFiles)
-		}
 		if strings.Contains(transcribe.DepGraph, "[影響]") {
 			t.Errorf("unfiltered DepGraph must not mark [影響]:\n%s", transcribe.DepGraph)
 		}
@@ -1063,27 +1023,20 @@ func TestRealRepoSmoke(t *testing.T) {
 			t.Errorf("Dir = %q, want transcribe", pkg.Dir)
 		}
 
-		wantFiles := []FileNode{
-			{Label: "main.go", Path: "plugins/d-tool-set/tools/transcribe/main.go", InDiff: true},
-			{Label: "pipeline.go", Path: "plugins/d-tool-set/tools/transcribe/pipeline.go", InDiff: false},
-			{Label: "timecode.go", Path: "plugins/d-tool-set/tools/transcribe/timecode.go", InDiff: false},
-		}
-		if !reflect.DeepEqual(pkg.Files, wantFiles) {
-			t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
-		}
 		if len(pkg.Cycles) != 0 {
 			t.Errorf("Cycles = %v, want empty", pkg.Cycles)
 		}
-		if !strings.Contains(pkg.DepGraph, `f0["main.go"]`) || !strings.Contains(pkg.DepGraph, `f1["pipeline.go [影響]"]`) {
-			t.Errorf("unexpected scoped DepGraph:\n%s", pkg.DepGraph)
+		for _, want := range []string{
+			`f0["main.go"]`,
+			`f1["pipeline.go [影響]"]`,
+			`f2["timecode.go [影響]"]`,
+		} {
+			if !strings.Contains(pkg.DepGraph, want) {
+				t.Errorf("scoped DepGraph missing %q:\n%s", want, pkg.DepGraph)
+			}
 		}
 		if strings.Contains(pkg.DepGraph, "cache.go") || strings.Contains(pkg.ClassDiagram, "FileCache") {
 			t.Errorf("cache.go should be excluded from scoped report")
-		}
-		for _, sf := range pkg.StructFiles {
-			if sf.Label == "cache.go" {
-				t.Errorf("unexpected cache.go in StructFiles: %+v", pkg.StructFiles)
-			}
 		}
 	})
 
@@ -1095,6 +1048,9 @@ func TestRealRepoSmoke(t *testing.T) {
 			t.Fatalf("CLI failed with code %d: %s", code, stderr.String())
 		}
 		assertNoNullJSON(t, stdout.String())
+		if strings.Contains(stdout.String(), `"files"`) || strings.Contains(stdout.String(), `"structFiles"`) {
+			t.Errorf("unexpected files/structFiles key in JSON output:\n%s", stdout.String())
+		}
 
 		var report RepoReport
 		if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
@@ -1107,20 +1063,15 @@ func TestRealRepoSmoke(t *testing.T) {
 		if pkg.Dir != ".github/scripts/go-diagrams" {
 			t.Errorf("Dir = %q, want %q", pkg.Dir, ".github/scripts/go-diagrams")
 		}
-		wantFiles := []FileNode{
-			{Label: "analyze.go", Path: ".github/scripts/go-diagrams/analyze.go", InDiff: true},
-			{Label: "main.go", Path: ".github/scripts/go-diagrams/main.go", InDiff: true},
-			{Label: "render.go", Path: ".github/scripts/go-diagrams/render.go", InDiff: false},
-			{Label: "scope.go", Path: ".github/scripts/go-diagrams/scope.go", InDiff: false},
-		}
-		if !reflect.DeepEqual(pkg.Files, wantFiles) {
-			t.Errorf("Files = %+v, want %+v", pkg.Files, wantFiles)
-		}
-		wantStructFiles := []FileNode{
-			{Label: "analyze.go", Path: ".github/scripts/go-diagrams/analyze.go", InDiff: true},
-		}
-		if !reflect.DeepEqual(pkg.StructFiles, wantStructFiles) {
-			t.Errorf("StructFiles = %+v, want %+v", pkg.StructFiles, wantStructFiles)
+		for _, want := range []string{
+			`f0["analyze.go"]`,
+			`f1["main.go"]`,
+			`f2["render.go [影響]"]`,
+			`f3["scope.go [影響]"]`,
+		} {
+			if !strings.Contains(pkg.DepGraph, want) {
+				t.Errorf("scoped DepGraph missing %q:\n%s", want, pkg.DepGraph)
+			}
 		}
 		assertBalancedTildes(t, pkg.ClassDiagram)
 		if !strings.Contains(pkg.ClassDiagram, "map~edgeKey, map[string]struct~ edgeSyms") {
