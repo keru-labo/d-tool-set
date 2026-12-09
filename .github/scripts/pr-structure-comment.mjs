@@ -1,9 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const GO_DIAGRAMS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'go-diagrams');
 
 export const COMMENT_MARKER = '<!-- pr-structure-diagram -->';
+
+export const GO_DIAGRAM_SCOPE_NOTE =
+  '範囲: 差分ファイルと、差分ファイルが参照する依存先・差分ファイルを参照する依存元（各1ホップ）のみ表示します（`[影響]` は差分外）。';
 
 export const CHANGE_MARKER_BY_STATUS = Object.freeze({
   added: '◀ [A]',
@@ -281,8 +287,81 @@ export function renderStackDiagram(openPrs, currentPrNumber, defaultBranch = 'ma
   return blocks.join('\n\n');
 }
 
-export function renderCommentBody({ treeHtml, stackText }) {
+export function formatCycle(cycle) {
+  if (!Array.isArray(cycle) || cycle.length === 0) {
+    return '';
+  }
+  if (cycle.length === 2) {
+    return `\`${cycle[0]}\` ⇄ \`${cycle[1]}\``;
+  }
+  return [...cycle, cycle[0]].map((file) => `\`${file}\``).join(' → ');
+}
+
+function renderMermaidBlock(diagram) {
+  return ['```mermaid', diagram.trim(), '```'].join('\n');
+}
+
+function renderCycleBlock(cycles) {
+  if (!Array.isArray(cycles) || cycles.length === 0) {
+    return '';
+  }
+  if (cycles.length === 1) {
+    return `循環依存を検出: ${formatCycle(cycles[0])}`;
+  }
   return [
+    '循環依存を検出:',
+    ...cycles.map((cycle) => `- ${formatCycle(cycle)}`),
+  ].join('\n');
+}
+
+export function renderGoDiagramSections(goReport) {
+  if (!goReport || !Array.isArray(goReport.packages)) {
+    return '';
+  }
+
+  const packages = goReport.packages.filter(
+    (pkg) => typeof pkg?.depGraph === 'string' && pkg.depGraph.trim().length > 0,
+  );
+  if (packages.length === 0) {
+    return '';
+  }
+
+  const single = packages.length === 1;
+  const depBlocks = single
+    ? ['## ファイル依存関係', `対象: \`${packages[0].dir}\``, GO_DIAGRAM_SCOPE_NOTE]
+    : ['## ファイル依存関係', GO_DIAGRAM_SCOPE_NOTE];
+
+  for (const pkg of packages) {
+    if (!single) {
+      depBlocks.push(`### \`${pkg.dir}\``);
+    }
+    depBlocks.push(renderMermaidBlock(pkg.depGraph));
+    const cycleBlock = renderCycleBlock(pkg.cycles);
+    if (cycleBlock) {
+      depBlocks.push(cycleBlock);
+    }
+  }
+  const sections = [depBlocks.join('\n\n')];
+
+  const packagesWithClasses = packages.filter(
+    (pkg) => typeof pkg.classDiagram === 'string' && pkg.classDiagram.trim().length > 0,
+  );
+  if (packagesWithClasses.length > 0) {
+    const classBlocks = ['## 型の図'];
+    for (const pkg of packagesWithClasses) {
+      if (!single) {
+        classBlocks.push(`### \`${pkg.dir}\``);
+      }
+      classBlocks.push(renderMermaidBlock(pkg.classDiagram));
+    }
+    sections.push(classBlocks.join('\n\n'));
+  }
+
+  return sections.join('\n\n');
+}
+
+export function renderCommentBody({ treeHtml, stackText, goReport }) {
+  const base = [
     COMMENT_MARKER,
     '',
     '## PR スタック',
@@ -298,6 +377,9 @@ export function renderCommentBody({ treeHtml, stackText }) {
     '',
     '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー / [D] 削除',
   ].join('\n');
+
+  const goSections = renderGoDiagramSections(goReport);
+  return goSections ? `${base}\n\n${goSections}` : base;
 }
 
 export function findExistingComment(comments, marker = COMMENT_MARKER) {
@@ -355,6 +437,36 @@ function readTrackedFiles() {
     maxBuffer: 64 * 1024 * 1024,
   });
   return stdout.split('\0').filter(Boolean);
+}
+
+export function collectGoDiagrams(rootDir = process.cwd(), changedPaths = []) {
+  const paths = Array.isArray(changedPaths) ? changedPaths : [];
+  const hasNonTestGo = paths.some(
+    (p) => typeof p === 'string' && p.endsWith('.go') && !p.endsWith('_test.go'),
+  );
+  if (!hasNonTestGo) {
+    return { packages: [] };
+  }
+
+  const stdout = execFileSync('go', ['run', '.', '-root', rootDir, '-changed-stdin'], {
+    cwd: GO_DIAGRAMS_DIR,
+    input: JSON.stringify(paths),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(`Invalid JSON output from go-diagrams: ${error.message}`);
+  }
+
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.packages)) {
+    throw new Error('Invalid go-diagrams output: expected an object with a packages array');
+  }
+
+  return parsed;
 }
 
 function parseNextLink(linkHeader) {
@@ -439,12 +551,13 @@ async function main() {
   }
 
   const changedFileMap = buildChangedFileMap(rawPrFiles, prUrl);
+  const goReport = collectGoDiagrams(process.cwd(), [...changedFileMap.keys()]);
   const treeHtml = renderFileTree(
     buildFileTree([...trackedFiles, ...changedFileMap.keys()]),
     changedFileMap,
   );
   const stackText = renderStackDiagram(openPrs, currentPr.number, defaultBranch);
-  const body = renderCommentBody({ treeHtml, stackText });
+  const body = renderCommentBody({ treeHtml, stackText, goReport });
 
   const existing = findExistingComment(rawComments, COMMENT_MARKER);
   if (existing && existing.body === body) {

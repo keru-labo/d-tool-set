@@ -1,25 +1,31 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   COMMENT_MARKER,
+  GO_DIAGRAM_SCOPE_NOTE,
   buildChangedFileMap,
   buildDiffAnchor,
   buildDiffUrl,
   buildFileTree,
+  collectGoDiagrams,
   findExistingComment,
+  formatCycle,
   normalizePullRequest,
   readEventContext,
   renderCommentBody,
   renderFileTree,
+  renderGoDiagramSections,
   renderStackDiagram,
 } from './pr-structure-comment.mjs';
 
 const REPO = 'keru-labo/d-tool-set';
 const PR_URL = `https://github.com/${REPO}/pull/5`;
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 test('buildDiffAnchor and buildDiffUrl compute SHA-256 diff anchors and normalize slashes', () => {
   assert.equal(
@@ -459,4 +465,366 @@ test('readEventContext extracts pr.html_url, falls back to serverUrl when missin
     }),
   );
   assert.throws(() => readEventContext(missingNumberPath, REPO), Error);
+});
+
+test('formatCycle formats 2-node mutual cycles, 3+-node cycles as plain backticks, and handles empty input', () => {
+  assert.equal(formatCycle(['cache.go', 'pipeline.go']), '`cache.go` ⇄ `pipeline.go`');
+  assert.equal(formatCycle(['a.go', 'b.go', 'c.go']), '`a.go` → `b.go` → `c.go` → `a.go`');
+  assert.equal(formatCycle([]), '');
+  assert.equal(formatCycle(null), '');
+});
+
+test('renderCommentBody hides Go sections when goReport is undefined, null, or has no packages with depGraph', () => {
+  const baseArgs = {
+    stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
+    treeHtml: '.\n└── README.md',
+  };
+  const withoutReport = renderCommentBody(baseArgs);
+
+  for (const goReport of [
+    undefined,
+    null,
+    { packages: [] },
+    { packages: [{ dir: 'pkg/empty', depGraph: '   ', classDiagram: '', cycles: [] }] },
+  ]) {
+    assert.equal(renderGoDiagramSections(goReport), '');
+    assert.equal(renderCommentBody({ ...baseArgs, goReport }), withoutReport);
+  }
+  assert.equal(withoutReport.includes('## ファイル依存関係'), false);
+  assert.equal(withoutReport.includes('## 型の図'), false);
+});
+
+test('renderCommentBody and renderGoDiagramSections render a single Go package with Mermaid blocks, scope note, plain cycles, and no diagram links', () => {
+  const goReport = {
+    packages: [
+      {
+        dir: 'plugins/d-tool-set/tools/transcribe',
+        depGraph: [
+          'graph LR',
+          '    f0["cache.go"]',
+          '    f1["pipeline.go [影響]"]',
+          '    f0 -->|"Pipeline"| f1',
+          '    f1 -->|"Load"| f0',
+        ].join('\n'),
+        classDiagram: [
+          'classDiagram',
+          '    class Cache {',
+          '        -string dir',
+          '        +Load(key string) error',
+          '    }',
+          '    class Pipeline {',
+          '        +Run() error',
+          '    }',
+          '    Pipeline ..> Cache : Run',
+        ].join('\n'),
+        cycles: [['cache.go', 'pipeline.go']],
+      },
+    ],
+  };
+
+  const expectedSections = [
+    '## ファイル依存関係',
+    '',
+    '対象: `plugins/d-tool-set/tools/transcribe`',
+    '',
+    GO_DIAGRAM_SCOPE_NOTE,
+    '',
+    '```mermaid',
+    'graph LR',
+    '    f0["cache.go"]',
+    '    f1["pipeline.go [影響]"]',
+    '    f0 -->|"Pipeline"| f1',
+    '    f1 -->|"Load"| f0',
+    '```',
+    '',
+    '循環依存を検出: `cache.go` ⇄ `pipeline.go`',
+    '',
+    '## 型の図',
+    '',
+    '```mermaid',
+    'classDiagram',
+    '    class Cache {',
+    '        -string dir',
+    '        +Load(key string) error',
+    '    }',
+    '    class Pipeline {',
+    '        +Run() error',
+    '    }',
+    '    Pipeline ..> Cache : Run',
+    '```',
+  ].join('\n');
+
+  assert.equal(renderGoDiagramSections(goReport), expectedSections);
+
+  const cacheUrl = buildDiffUrl(PR_URL, 'plugins/d-tool-set/tools/transcribe/cache.go');
+  const treeHtml = [
+    '.',
+    `└── <a href="${cacheUrl}">cache.go ◀ [M]</a>`,
+  ].join('\n');
+  const baseBody = renderCommentBody({
+    stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
+    treeHtml,
+  });
+  const extendedBody = renderCommentBody({
+    stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
+    treeHtml,
+    goReport,
+  });
+
+  assert.equal(extendedBody, `${baseBody}\n\n${expectedSections}`);
+  assert.equal(extendedBody.startsWith(`${COMMENT_MARKER}\n`), true);
+  assert.deepEqual(
+    findExistingComment([
+      { id: 42, body: extendedBody, user: { login: 'github-actions[bot]' } },
+    ]),
+    { id: 42, body: extendedBody },
+  );
+});
+
+test('renderGoDiagramSections handles multiple cycles, no structs, and single packages without cycles', () => {
+  const multiCycleReport = {
+    packages: [
+      {
+        dir: 'tools/sample',
+        depGraph: [
+          'graph LR',
+          '    f0["a.go"]',
+          '    f1["b.go [影響]"]',
+          '    f2["c.go [影響]"]',
+          '    f0 -->|"B"| f1',
+          '    f1 -->|"A"| f0',
+          '    f1 -->|"C"| f2',
+          '    f2 -->|"A"| f0',
+        ].join('\n'),
+        classDiagram: '',
+        cycles: [
+          ['a.go', 'b.go'],
+          ['a.go', 'b.go', 'c.go'],
+        ],
+      },
+    ],
+  };
+
+  const expectedMultiCycle = [
+    '## ファイル依存関係',
+    '',
+    '対象: `tools/sample`',
+    '',
+    GO_DIAGRAM_SCOPE_NOTE,
+    '',
+    '```mermaid',
+    'graph LR',
+    '    f0["a.go"]',
+    '    f1["b.go [影響]"]',
+    '    f2["c.go [影響]"]',
+    '    f0 -->|"B"| f1',
+    '    f1 -->|"A"| f0',
+    '    f1 -->|"C"| f2',
+    '    f2 -->|"A"| f0',
+    '```',
+    '',
+    '循環依存を検出:',
+    '- `a.go` ⇄ `b.go`',
+    '- `a.go` → `b.go` → `c.go` → `a.go`',
+  ].join('\n');
+
+  assert.equal(renderGoDiagramSections(multiCycleReport), expectedMultiCycle);
+
+  const acyclicStructReport = {
+    packages: [
+      {
+        dir: 'tools/clean',
+        depGraph: [
+          'graph LR',
+          '    f0["main.go"]',
+          '    f1["types.go [影響]"]',
+          '    f0 -->|"Flags"| f1',
+        ].join('\n'),
+        classDiagram: ['classDiagram', '    class Flags {', '        +bool Verbose', '    }'].join(
+          '\n',
+        ),
+        cycles: [],
+      },
+    ],
+  };
+
+  assert.equal(
+    renderGoDiagramSections(acyclicStructReport),
+    [
+      '## ファイル依存関係',
+      '',
+      '対象: `tools/clean`',
+      '',
+      GO_DIAGRAM_SCOPE_NOTE,
+      '',
+      '```mermaid',
+      'graph LR',
+      '    f0["main.go"]',
+      '    f1["types.go [影響]"]',
+      '    f0 -->|"Flags"| f1',
+      '```',
+      '',
+      '## 型の図',
+      '',
+      '```mermaid',
+      'classDiagram',
+      '    class Flags {',
+      '        +bool Verbose',
+      '    }',
+      '```',
+    ].join('\n'),
+  );
+});
+
+test('renderGoDiagramSections renders multiple packages with subheadings, single scope note, plain cycles, and omits packages or section without structs', () => {
+  const mixedStructsReport = {
+    packages: [
+      {
+        dir: 'cmd/app',
+        depGraph: [
+          'graph LR',
+          '    f0["config.go [影響]"]',
+          '    f1["main.go"]',
+          '    f1 -->|"LoadConfig"| f0',
+        ].join('\n'),
+        classDiagram: '',
+        cycles: [],
+      },
+      {
+        dir: 'internal/core',
+        depGraph: [
+          'graph LR',
+          '    f0["a.go"]',
+          '    f1["b.go [影響]"]',
+          '    f0 -->|"B"| f1',
+          '    f1 -->|"A"| f0',
+        ].join('\n'),
+        classDiagram: [
+          'classDiagram',
+          '    class Engine',
+          '    class Store',
+          '    Engine *-- Store',
+        ].join('\n'),
+        cycles: [['a.go', 'b.go']],
+      },
+    ],
+  };
+
+  const expectedMixed = [
+    '## ファイル依存関係',
+    '',
+    GO_DIAGRAM_SCOPE_NOTE,
+    '',
+    '### `cmd/app`',
+    '',
+    '```mermaid',
+    'graph LR',
+    '    f0["config.go [影響]"]',
+    '    f1["main.go"]',
+    '    f1 -->|"LoadConfig"| f0',
+    '```',
+    '',
+    '### `internal/core`',
+    '',
+    '```mermaid',
+    'graph LR',
+    '    f0["a.go"]',
+    '    f1["b.go [影響]"]',
+    '    f0 -->|"B"| f1',
+    '    f1 -->|"A"| f0',
+    '```',
+    '',
+    '循環依存を検出: `a.go` ⇄ `b.go`',
+    '',
+    '## 型の図',
+    '',
+    '### `internal/core`',
+    '',
+    '```mermaid',
+    'classDiagram',
+    '    class Engine',
+    '    class Store',
+    '    Engine *-- Store',
+    '```',
+  ].join('\n');
+
+  assert.equal(renderGoDiagramSections(mixedStructsReport), expectedMixed);
+
+  const noStructsReport = {
+    packages: [
+      {
+        dir: 'pkg/alpha',
+        depGraph: 'graph LR\n    f0["a.go"]',
+        classDiagram: '',
+        cycles: [],
+      },
+      {
+        dir: 'pkg/beta',
+        depGraph: 'graph LR\n    f0["b.go"]',
+        classDiagram: '',
+        cycles: [],
+      },
+    ],
+  };
+
+  const renderedNoStructs = renderGoDiagramSections(noStructsReport);
+  assert.equal(renderedNoStructs.includes('## 型の図'), false);
+  assert.equal(renderedNoStructs.includes('### `pkg/alpha`'), true);
+  assert.equal(renderedNoStructs.includes('### `pkg/beta`'), true);
+});
+
+test('collectGoDiagrams returns empty packages without invoking go when no non-test Go files changed', () => {
+  assert.deepEqual(collectGoDiagrams('/nonexistent/root', []), { packages: [] });
+  assert.deepEqual(collectGoDiagrams('/nonexistent/root', ['README.md', 'docs/guide.md']), {
+    packages: [],
+  });
+  assert.deepEqual(
+    collectGoDiagrams('/nonexistent/root', [
+      'plugins/d-tool-set/tools/transcribe/main_test.go',
+      '.github/scripts/go-diagrams/analyze_test.go',
+    ]),
+    { packages: [] },
+  );
+});
+
+test('collectGoDiagrams + renderGoDiagramSections integration renders Mermaid blocks, 1-hop scoping, and balanced generics', () => {
+  const transcribeReport = collectGoDiagrams(REPO_ROOT, [
+    'plugins/d-tool-set/tools/transcribe/main.go',
+  ]);
+  assert.equal(transcribeReport.packages.length, 1);
+  assert.equal(transcribeReport.packages[0].dir, 'plugins/d-tool-set/tools/transcribe');
+
+  const transcribeMd = renderGoDiagramSections(transcribeReport);
+  assert.equal(transcribeMd.split('```mermaid').length - 1, 2);
+  assert.equal(transcribeMd.includes('```mermaid\ngraph LR'), true);
+  assert.equal(transcribeMd.includes('```mermaid\nclassDiagram'), true);
+  assert.equal(transcribeMd.includes(GO_DIAGRAM_SCOPE_NOTE), true);
+  assert.equal(transcribeMd.includes('pipeline.go [影響]'), true);
+  assert.equal(transcribeMd.includes('timecode.go [影響]'), true);
+  assert.equal(transcribeMd.includes('cache.go'), false);
+  assert.equal(transcribeMd.includes('class Config {'), true);
+  assert.equal(transcribeMd.includes('FileCache'), false);
+  assert.equal(transcribeMd.includes('~~'), false);
+
+  const goDiagramsReport = collectGoDiagrams(REPO_ROOT, [
+    '.github/scripts/go-diagrams/main.go',
+    '.github/scripts/go-diagrams/analyze.go',
+    '.github/scripts/go-diagrams/render.go',
+    '.github/scripts/go-diagrams/scope.go',
+  ]);
+  assert.equal(goDiagramsReport.packages.length, 1);
+  assert.equal(goDiagramsReport.packages[0].dir, '.github/scripts/go-diagrams');
+
+  const goDiagramsMd = renderGoDiagramSections(goDiagramsReport);
+  assert.equal(goDiagramsMd.split('```mermaid').length - 1, 2);
+  assert.equal(goDiagramsMd.includes('analyze.go'), true);
+  assert.equal(goDiagramsMd.includes('main.go'), true);
+  assert.equal(goDiagramsMd.includes('render.go'), true);
+  assert.equal(goDiagramsMd.includes('scope.go'), true);
+  assert.equal(goDiagramsMd.includes('transcribe'), false);
+  assert.equal(goDiagramsMd.includes('~~'), false);
+  assert.equal(goDiagramsMd.includes('class RepoReport {'), true);
+  assert.equal(goDiagramsMd.includes('RepoReport *-- PackageReport'), true);
+  assert.equal(goDiagramsMd.includes('map~edgeKey, map[string]struct~ edgeSyms'), true);
+  assert.equal(goDiagramsMd.includes('... (+'), true);
 });
