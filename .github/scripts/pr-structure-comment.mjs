@@ -326,39 +326,22 @@ export function renderGoDiagramSections(goReport) {
     return '';
   }
 
-  const sections = [];
+  const single = packages.length === 1;
+  const depBlocks = single
+    ? ['## ファイル依存関係', `対象: \`${packages[0].dir}\``, GO_DIAGRAM_SCOPE_NOTE]
+    : ['## ファイル依存関係', GO_DIAGRAM_SCOPE_NOTE];
 
-  if (packages.length === 1) {
-    const [pkg] = packages;
-    const depBlocks = [
-      '## ファイル依存関係',
-      `対象: \`${pkg.dir}\``,
-      GO_DIAGRAM_SCOPE_NOTE,
-      renderMermaidBlock(pkg.depGraph),
-    ];
-    const cycleBlock = renderCycleBlock(pkg.cycles);
-    if (cycleBlock) {
-      depBlocks.push(cycleBlock);
-    }
-    sections.push(depBlocks.join('\n\n'));
-
-    const classDiagram = typeof pkg.classDiagram === 'string' ? pkg.classDiagram.trim() : '';
-    if (classDiagram) {
-      sections.push(['## 型の図', renderMermaidBlock(classDiagram)].join('\n\n'));
-    }
-
-    return sections.join('\n\n');
-  }
-
-  const depBlocks = ['## ファイル依存関係', GO_DIAGRAM_SCOPE_NOTE];
   for (const pkg of packages) {
-    depBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.depGraph));
+    if (!single) {
+      depBlocks.push(`### \`${pkg.dir}\``);
+    }
+    depBlocks.push(renderMermaidBlock(pkg.depGraph));
     const cycleBlock = renderCycleBlock(pkg.cycles);
     if (cycleBlock) {
       depBlocks.push(cycleBlock);
     }
   }
-  sections.push(depBlocks.join('\n\n'));
+  const sections = [depBlocks.join('\n\n')];
 
   const packagesWithClasses = packages.filter(
     (pkg) => typeof pkg.classDiagram === 'string' && pkg.classDiagram.trim().length > 0,
@@ -366,7 +349,10 @@ export function renderGoDiagramSections(goReport) {
   if (packagesWithClasses.length > 0) {
     const classBlocks = ['## 型の図'];
     for (const pkg of packagesWithClasses) {
-      classBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.classDiagram));
+      if (!single) {
+        classBlocks.push(`### \`${pkg.dir}\``);
+      }
+      classBlocks.push(renderMermaidBlock(pkg.classDiagram));
     }
     sections.push(classBlocks.join('\n\n'));
   }
