@@ -521,3 +521,58 @@ type Record struct {
 		}
 	}
 }
+
+func TestCycleDetection(t *testing.T) {
+	t.Run("two-file cycle", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"go.mod": "module example.com/c2\n\ngo 1.22\n",
+			"b.go":   "package c2\n\nfunc B() { A() }\n",
+			"a.go":   "package c2\n\nfunc A() { B() }\n",
+		})
+
+		report, err := GenerateReport(dir)
+		if err != nil {
+			t.Fatalf("GenerateReport failed: %v", err)
+		}
+		want := [][]string{{"a.go", "b.go"}}
+		if !reflect.DeepEqual(report.Packages[0].Cycles, want) {
+			t.Errorf("got cycles %v, want %v", report.Packages[0].Cycles, want)
+		}
+	})
+
+	t.Run("three-file cycle rotated to smallest label", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"go.mod": "module example.com/c3\n\ngo 1.22\n",
+			"c.go":   "package c3\n\nfunc C() { A() }\n",
+			"a.go":   "package c3\n\nfunc A() { B() }\n",
+			"b.go":   "package c3\n\nfunc B() { C() }\n",
+		})
+
+		report, err := GenerateReport(dir)
+		if err != nil {
+			t.Fatalf("GenerateReport failed: %v", err)
+		}
+		want := [][]string{{"a.go", "b.go", "c.go"}}
+		if !reflect.DeepEqual(report.Packages[0].Cycles, want) {
+			t.Errorf("got cycles %v, want %v", report.Packages[0].Cycles, want)
+		}
+	})
+
+	t.Run("acyclic graph serializes cycles as empty array", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"go.mod": "module example.com/dag\n\ngo 1.22\n",
+			"a.go":   "package dag\n\nfunc A() { B() }\n",
+			"b.go":   "package dag\n\nfunc B() { C() }\n",
+			"c.go":   "package dag\n\nfunc C() {}\n",
+		})
+
+		stdout := mustRunCLI(t, []string{"-root", dir}, "")
+		if !strings.Contains(stdout, `"cycles":[]`) {
+			t.Errorf("expected JSON to contain %q, got: %s", `"cycles":[]`, stdout)
+		}
+		assertNoNullJSON(t, stdout)
+	})
+}
