@@ -673,3 +673,74 @@ func RunD() {}
 		}
 	}
 }
+
+func TestScopedCycleDetection(t *testing.T) {
+	t.Run("cycle inside scope is reported", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"go.mod": "module example.com/sc1\n\ngo 1.22\n",
+			"a.go":   "package sc1\n\nfunc A() { B() }\n",
+			"b.go":   "package sc1\n\nfunc B() { A() }\n",
+			"z.go":   "package sc1\n\nfunc Z() {}\n",
+		})
+
+		report, err := GenerateScopedReport(dir, []string{"a.go"})
+		if err != nil {
+			t.Fatalf("GenerateScopedReport failed: %v", err)
+		}
+		want := [][]string{{"a.go", "b.go"}}
+		if !reflect.DeepEqual(report.Packages[0].Cycles, want) {
+			t.Errorf("Cycles = %v, want %v", report.Packages[0].Cycles, want)
+		}
+	})
+
+	t.Run("cycle outside scope is omitted", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"go.mod": "module example.com/sc2\n\ngo 1.22\n",
+			"a.go":   "package sc2\n\nfunc A() { B() }\n",
+			"b.go":   "package sc2\n\nfunc B() { C() }\n",
+			"c.go":   "package sc2\n\nfunc C() { D() }\n",
+			"d.go":   "package sc2\n\nfunc D() { C() }\n",
+		})
+
+		report, err := GenerateScopedReport(dir, []string{"a.go"})
+		if err != nil {
+			t.Fatalf("GenerateScopedReport failed: %v", err)
+		}
+		if len(report.Packages[0].Cycles) != 0 {
+			t.Errorf("expected no cycles in scope, got %v", report.Packages[0].Cycles)
+		}
+	})
+
+	t.Run("cycle broken by excluding 2-hop node is omitted", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			"go.mod": "module example.com/sc3\n\ngo 1.22\n",
+			"a.go":   "package sc3\n\nfunc A() { B() }\n",
+			"b.go":   "package sc3\n\nfunc B() { C() }\n",
+			"c.go":   "package sc3\n\nfunc C() { D() }\n",
+			"d.go":   "package sc3\n\nfunc D() { A() }\n",
+		})
+
+		report, err := GenerateScopedReport(dir, []string{"a.go"})
+		if err != nil {
+			t.Fatalf("GenerateScopedReport failed: %v", err)
+		}
+		pkg := report.Packages[0]
+		wantDepGraph := strings.Join([]string{
+			`graph LR`,
+			`    f0["a.go"]`,
+			`    f1["b.go [影響]"]`,
+			`    f2["d.go [影響]"]`,
+			`    f0 -->|"B"| f1`,
+			`    f2 -->|"A"| f0`,
+		}, "\n")
+		if pkg.DepGraph != wantDepGraph {
+			t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
+		}
+		if len(pkg.Cycles) != 0 {
+			t.Errorf("expected broken 4-cycle to report no cycles, got %v", pkg.Cycles)
+		}
+	})
+}
