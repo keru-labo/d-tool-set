@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"go/ast"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -133,6 +134,136 @@ func validateRoot(root string) (string, error) {
 		return "", fmt.Errorf("root %q is not a directory", root)
 	}
 	return cleanRoot, nil
+}
+
+func discoverGroups(root string, allowedDotDirs map[string]struct{}) ([]*moduleGroup, error) {
+	modPaths := make(map[string]string)
+	goFilesByDir := make(map[string][]string)
+
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if p != root {
+				if isAlwaysIgnoredDir(name) {
+					return filepath.SkipDir
+				}
+				if strings.HasPrefix(name, ".") {
+					if allowedDotDirs == nil {
+						return filepath.SkipDir
+					}
+					rel, relErr := filepath.Rel(root, p)
+					if relErr != nil {
+						return relErr
+					}
+					if _, allowed := allowedDotDirs[filepath.ToSlash(rel)]; !allowed {
+						return filepath.SkipDir
+					}
+				}
+			}
+			return nil
+		}
+		dir := filepath.Dir(p)
+		if name == "go.mod" {
+			modPath, parseErr := parseGoModPath(p)
+			if parseErr != nil {
+				return parseErr
+			}
+			if modPath != "" {
+				modPaths[dir] = modPath
+			}
+			return nil
+		}
+		if strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+			goFilesByDir[dir] = append(goFilesByDir[dir], p)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	groupMap := make(map[string]*moduleGroup)
+	for dir, files := range goFilesByDir {
+		sort.Strings(files)
+		groupRoot, modPath := findEnclosingModule(dir, root, modPaths)
+		g, ok := groupMap[groupRoot]
+		if !ok {
+			rel, err := filepath.Rel(root, groupRoot)
+			if err != nil {
+				return nil, err
+			}
+			g = &moduleGroup{
+				relDir:          filepath.ToSlash(rel),
+				pkgByImportPath: make(map[string]*analyzedPkg),
+				structClassName: make(map[structKey]string),
+			}
+			groupMap[groupRoot] = g
+		}
+		pkgRel, err := filepath.Rel(groupRoot, dir)
+		if err != nil {
+			return nil, err
+		}
+		pkgRelSlash := filepath.ToSlash(pkgRel)
+		dirRelRoot, err := filepath.Rel(root, dir)
+		if err != nil {
+			return nil, err
+		}
+		dirRelRootSlash := filepath.ToSlash(dirRelRoot)
+		pkg := &analyzedPkg{
+			dir:             dir,
+			relDir:          pkgRelSlash,
+			files:           make([]*analyzedFile, 0, len(files)),
+			topLevelSymbols: make(map[string]string),
+			methodsByRecv:   make(map[string][]*parsedMethod),
+		}
+		for _, f := range files {
+			base := filepath.Base(f)
+			repoPath := base
+			if dirRelRootSlash != "." {
+				repoPath = dirRelRootSlash + "/" + base
+			}
+			pkg.files = append(pkg.files, &analyzedFile{
+				path:            f,
+				repoPath:        repoPath,
+				allImportNames:  make(map[string]struct{}),
+				internalImports: make(map[string]*internalImportRef),
+			})
+		}
+		g.pkgs = append(g.pkgs, pkg)
+		if modPath != "" {
+			importPath := modPath
+			if pkgRelSlash != "." {
+				importPath = modPath + "/" + pkgRelSlash
+			}
+			g.pkgByImportPath[importPath] = pkg
+		}
+	}
+
+	groups := make([]*moduleGroup, 0, len(groupMap))
+	for _, g := range groupMap {
+		sort.Slice(g.pkgs, func(i, j int) bool {
+			return g.pkgs[i].dir < g.pkgs[j].dir
+		})
+		multiPkg := len(g.pkgs) > 1
+		for _, pkg := range g.pkgs {
+			for _, f := range pkg.files {
+				base := filepath.Base(f.path)
+				if multiPkg && pkg.relDir != "." {
+					f.label = pkg.relDir + "/" + base
+				} else {
+					f.label = base
+				}
+			}
+		}
+		groups = append(groups, g)
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		return groups[i].relDir < groups[j].relDir
+	})
+	return groups, nil
 }
 
 func isAlwaysIgnoredDir(name string) bool {
