@@ -1461,3 +1461,87 @@ func extractBaseTypeName(expr ast.Expr) string {
 	}
 	return ""
 }
+
+func extractEmbeddedName(expr ast.Expr) string {
+	switch e := unwrapTypeExpr(expr).(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return e.Sel.Name
+	default:
+		return formatType(e)
+	}
+}
+
+func formatType(expr ast.Expr) string {
+	return sanitizeMermaidType(formatTypeExpr(expr, false))
+}
+
+func formatTypeExpr(expr ast.Expr, inGeneric bool) string {
+	if expr == nil {
+		return ""
+	}
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return formatTypeExpr(e.X, inGeneric) + "." + e.Sel.Name
+	case *ast.StarExpr:
+		return "*" + formatTypeExpr(e.X, inGeneric)
+	case *ast.ArrayType:
+		elt := formatTypeExpr(e.Elt, inGeneric)
+		if e.Len == nil {
+			return elt + "[]"
+		}
+		return elt + "[" + formatArrayLen(e.Len) + "]"
+	case *ast.MapType:
+		key := formatTypeExpr(e.Key, true)
+		val := formatTypeExpr(e.Value, true)
+		if inGeneric {
+			return "map[" + key + "]" + val
+		}
+		return "map~" + key + ", " + val + "~"
+	case *ast.ChanType:
+		val := formatTypeExpr(e.Value, true)
+		if inGeneric {
+			return "chan " + val
+		}
+		return "chan~" + val + "~"
+	case *ast.FuncType:
+		return "func"
+	case *ast.StructType:
+		return "struct"
+	case *ast.InterfaceType:
+		if e.Methods == nil || len(e.Methods.List) == 0 {
+			return "any"
+		}
+		return "interface"
+	case *ast.Ellipsis:
+		return "..." + formatTypeExpr(e.Elt, inGeneric)
+	case *ast.IndexExpr:
+		base := formatTypeExpr(e.X, inGeneric)
+		idx := formatTypeExpr(e.Index, true)
+		if inGeneric {
+			return base + "[" + idx + "]"
+		}
+		return base + "~" + idx + "~"
+	case *ast.IndexListExpr:
+		base := formatTypeExpr(e.X, inGeneric)
+		parts := make([]string, len(e.Indices))
+		for i, idx := range e.Indices {
+			parts[i] = formatTypeExpr(idx, true)
+		}
+		if inGeneric {
+			return base + "[" + strings.Join(parts, ", ") + "]"
+		}
+		return base + "~" + strings.Join(parts, ", ") + "~"
+	case *ast.ParenExpr:
+		return formatTypeExpr(e.X, inGeneric)
+	case *ast.UnaryExpr:
+		return e.Op.String() + formatTypeExpr(e.X, inGeneric)
+	case *ast.BinaryExpr:
+		return formatTypeExpr(e.X, inGeneric) + " | " + formatTypeExpr(e.Y, inGeneric)
+	default:
+		return "any"
+	}
+}
