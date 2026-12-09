@@ -773,3 +773,58 @@ test('renderGoDiagramSections renders multiple packages with subheadings, single
   assert.equal(renderedNoStructs.includes('### `pkg/beta`'), true);
 });
 
+test('collectGoDiagrams returns empty packages without invoking go when no non-test Go files changed', () => {
+  assert.deepEqual(collectGoDiagrams('/nonexistent/root', []), { packages: [] });
+  assert.deepEqual(collectGoDiagrams('/nonexistent/root', ['README.md', 'docs/guide.md']), {
+    packages: [],
+  });
+  assert.deepEqual(
+    collectGoDiagrams('/nonexistent/root', [
+      'plugins/d-tool-set/tools/transcribe/main_test.go',
+      '.github/scripts/go-diagrams/analyze_test.go',
+    ]),
+    { packages: [] },
+  );
+});
+
+test('collectGoDiagrams + renderGoDiagramSections integration renders Mermaid blocks, 1-hop scoping, and balanced generics', () => {
+  const transcribeReport = collectGoDiagrams(REPO_ROOT, [
+    'plugins/d-tool-set/tools/transcribe/main.go',
+  ]);
+  assert.equal(transcribeReport.packages.length, 1);
+  assert.equal(transcribeReport.packages[0].dir, 'plugins/d-tool-set/tools/transcribe');
+
+  const transcribeMd = renderGoDiagramSections(transcribeReport);
+  assert.equal(transcribeMd.split('```mermaid').length - 1, 2);
+  assert.equal(transcribeMd.includes('```mermaid\ngraph LR'), true);
+  assert.equal(transcribeMd.includes('```mermaid\nclassDiagram'), true);
+  assert.equal(transcribeMd.includes(GO_DIAGRAM_SCOPE_NOTE), true);
+  assert.equal(transcribeMd.includes('pipeline.go [影響]'), true);
+  assert.equal(transcribeMd.includes('timecode.go [影響]'), true);
+  assert.equal(transcribeMd.includes('cache.go'), false);
+  assert.equal(transcribeMd.includes('class Config {'), true);
+  assert.equal(transcribeMd.includes('FileCache'), false);
+  assert.equal(transcribeMd.includes('~~'), false);
+
+  const goDiagramsReport = collectGoDiagrams(REPO_ROOT, [
+    '.github/scripts/go-diagrams/main.go',
+    '.github/scripts/go-diagrams/analyze.go',
+    '.github/scripts/go-diagrams/render.go',
+    '.github/scripts/go-diagrams/scope.go',
+  ]);
+  assert.equal(goDiagramsReport.packages.length, 1);
+  assert.equal(goDiagramsReport.packages[0].dir, '.github/scripts/go-diagrams');
+
+  const goDiagramsMd = renderGoDiagramSections(goDiagramsReport);
+  assert.equal(goDiagramsMd.split('```mermaid').length - 1, 2);
+  assert.equal(goDiagramsMd.includes('analyze.go'), true);
+  assert.equal(goDiagramsMd.includes('main.go'), true);
+  assert.equal(goDiagramsMd.includes('render.go'), true);
+  assert.equal(goDiagramsMd.includes('scope.go'), true);
+  assert.equal(goDiagramsMd.includes('transcribe'), false);
+  assert.equal(goDiagramsMd.includes('~~'), false);
+  assert.equal(goDiagramsMd.includes('class RepoReport {'), true);
+  assert.equal(goDiagramsMd.includes('RepoReport *-- PackageReport'), true);
+  assert.equal(goDiagramsMd.includes('map~edgeKey, map[string]struct~ edgeSyms'), true);
+  assert.equal(goDiagramsMd.includes('... (+'), true);
+});
