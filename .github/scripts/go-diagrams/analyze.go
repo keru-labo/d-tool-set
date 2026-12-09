@@ -1236,3 +1236,129 @@ func tarjanSCC(n int, adj [][]int) [][]int {
 	}
 	return sccs
 }
+
+func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []structRel, []structDep) {
+	structs := make([]structInfo, 0)
+	scopedStructNames := make(map[string]bool)
+	compSet := make(map[structRel]struct{})
+	depMap := make(map[structRel]map[string]struct{})
+
+	addDep := func(from, to, label string) {
+		if from == to || to == "" {
+			return
+		}
+		rel := structRel{from: from, to: to}
+		labels, ok := depMap[rel]
+		if !ok {
+			labels = make(map[string]struct{})
+			depMap[rel] = labels
+		}
+		labels[label] = struct{}{}
+	}
+
+	for _, pkg := range g.pkgs {
+		for _, ps := range pkg.structs {
+			if scope != nil && !scope[ps.file.label] {
+				continue
+			}
+			className := g.structClassName[structKey{pkgDir: pkg.dir, name: ps.name}]
+			scopedStructNames[className] = true
+			info := structInfo{
+				className: className,
+			}
+			addComp := func(target string) {
+				compSet[structRel{from: className, to: target}] = struct{}{}
+			}
+
+			if ps.structType.Fields != nil {
+				for _, field := range ps.structType.Fields.List {
+					typeStr := formatType(field.Type)
+					if len(field.Names) == 0 {
+						embName := extractEmbeddedName(field.Type)
+						info.fields = append(info.fields, structField{
+							exported: ast.IsExported(embName),
+							typeStr:  typeStr,
+							name:     embName,
+						})
+						collectStructRefs(field.Type, pkg, ps.file, g, addComp, nil)
+						continue
+					}
+
+					for _, name := range field.Names {
+						info.fields = append(info.fields, structField{
+							exported: ast.IsExported(name.Name),
+							typeStr:  typeStr,
+							name:     name.Name,
+						})
+					}
+
+					fieldNames := field.Names
+					collectStructRefs(field.Type, pkg, ps.file, g, addComp, func(target string) {
+						for _, name := range fieldNames {
+							addDep(className, target, name.Name)
+						}
+					})
+				}
+			}
+
+			for _, pm := range pkg.methodsByRecv[ps.name] {
+				if scope != nil && !scope[pm.file.label] {
+					continue
+				}
+				methodName := pm.decl.Name.Name
+				info.methods = append(info.methods, structMethod{
+					exported: ast.IsExported(methodName),
+					name:     methodName,
+					params:   formatParams(pm.decl.Type.Params),
+					returns:  formatReturns(pm.decl.Type.Results),
+				})
+				collectStructRefs(pm.decl.Type, pkg, pm.file, g, nil, func(target string) {
+					addDep(className, target, methodName)
+				})
+			}
+
+			sort.Slice(info.methods, func(i, j int) bool {
+				return info.methods[i].name < info.methods[j].name
+			})
+			structs = append(structs, info)
+		}
+	}
+
+	sort.Slice(structs, func(i, j int) bool {
+		return structs[i].className < structs[j].className
+	})
+
+	compositions := make([]structRel, 0, len(compSet))
+	for rel := range compSet {
+		if !scopedStructNames[rel.from] || !scopedStructNames[rel.to] {
+			continue
+		}
+		compositions = append(compositions, rel)
+	}
+	sort.Slice(compositions, func(i, j int) bool {
+		if compositions[i].from != compositions[j].from {
+			return compositions[i].from < compositions[j].from
+		}
+		return compositions[i].to < compositions[j].to
+	})
+
+	dependencies := make([]structDep, 0, len(depMap))
+	for rel, labelSet := range depMap {
+		if !scopedStructNames[rel.from] || !scopedStructNames[rel.to] {
+			continue
+		}
+		dependencies = append(dependencies, structDep{
+			from:   rel.from,
+			to:     rel.to,
+			labels: sortedKeys(labelSet),
+		})
+	}
+	sort.Slice(dependencies, func(i, j int) bool {
+		if dependencies[i].from != dependencies[j].from {
+			return dependencies[i].from < dependencies[j].from
+		}
+		return dependencies[i].to < dependencies[j].to
+	})
+
+	return structs, compositions, dependencies
+}
