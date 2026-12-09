@@ -655,3 +655,74 @@ func sortedKeys(set map[string]struct{}) []string {
 	sort.Strings(out)
 	return out
 }
+
+func analyzeDependenciesPass2(g *moduleGroup) []depEdge {
+	edgeSyms := make(map[edgeKey]map[string]struct{})
+
+	for _, pkg := range g.pkgs {
+		for _, f := range pkg.files {
+			w := &refWalker{
+				pkg:      pkg,
+				file:     f,
+				edgeSyms: edgeSyms,
+			}
+			for _, decl := range f.astFile.Decls {
+				w.walkDecl(decl)
+			}
+
+			addFallbackImport := func(targetPkg *analyzedPkg) {
+				if len(targetPkg.files) == 0 {
+					return
+				}
+				relPkg := targetPkg.relDir
+				if relPkg == "." || relPkg == "" {
+					relPkg = targetPkg.pkgName
+				}
+				w.addEdge(targetPkg.files[0].label, "import "+relPkg)
+			}
+
+			for _, ref := range f.internalImports {
+				if !ref.matched {
+					addFallbackImport(ref.pkg)
+				}
+			}
+			for _, ref := range f.dotImports {
+				if !ref.matched {
+					addFallbackImport(ref.pkg)
+				}
+			}
+			for _, targetPkg := range f.blankImports {
+				addFallbackImport(targetPkg)
+			}
+		}
+	}
+
+	edges := make([]depEdge, 0, len(edgeSyms))
+	for k, symSet := range edgeSyms {
+		edges = append(edges, depEdge{
+			from:    k.from,
+			to:      k.to,
+			symbols: sortedKeys(symSet),
+		})
+	}
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].from != edges[j].from {
+			return edges[i].from < edges[j].from
+		}
+		return edges[i].to < edges[j].to
+	})
+	return edges
+}
+
+func (w *refWalker) addEdge(targetFile, symbol string) {
+	if targetFile == "" || targetFile == w.file.label {
+		return
+	}
+	k := edgeKey{from: w.file.label, to: targetFile}
+	set, ok := w.edgeSyms[k]
+	if !ok {
+		set = make(map[string]struct{})
+		w.edgeSyms[k] = set
+	}
+	set[symbol] = struct{}{}
+}
