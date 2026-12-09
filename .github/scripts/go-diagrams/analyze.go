@@ -530,3 +530,62 @@ func isVersionSegment(seg string) bool {
 	}
 	return true
 }
+
+func assignStructClassNames(g *moduleGroup) {
+	multiPkg := len(g.pkgs) > 1
+	var pkgNameCounts map[string]int
+	if multiPkg {
+		pkgNameCounts = make(map[string]int, len(g.pkgs))
+		for _, pkg := range g.pkgs {
+			pkgNameCounts[pkg.pkgName]++
+		}
+	}
+	for _, pkg := range g.pkgs {
+		prefix := ""
+		if multiPkg {
+			if pkgNameCounts[pkg.pkgName] == 1 && pkg.pkgName != "" {
+				prefix = sanitizeClassIdent(pkg.pkgName)
+			} else if pkg.relDir != "." && pkg.relDir != "" {
+				prefix = sanitizeClassIdent(pkg.relDir)
+			} else {
+				prefix = sanitizeClassIdent(pkg.pkgName)
+			}
+		}
+		for _, st := range pkg.structs {
+			className := sanitizeClassIdent(st.name)
+			if prefix != "" {
+				className = prefix + "_" + className
+			}
+			g.structClassName[structKey{pkgDir: pkg.dir, name: st.name}] = className
+		}
+	}
+}
+
+func isClassIdentByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+func sanitizeClassIdent(s string) string {
+	if s == "" {
+		return "Type"
+	}
+	clean := true
+	for i := 0; i < len(s); i++ {
+		if !isClassIdentByte(s[i]) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	b := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		if isClassIdentByte(s[i]) {
+			b[i] = s[i]
+		} else {
+			b[i] = '_'
+		}
+	}
+	return string(b)
+}
