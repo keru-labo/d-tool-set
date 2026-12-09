@@ -287,72 +287,34 @@ export function renderStackDiagram(openPrs, currentPrNumber, defaultBranch = 'ma
   return blocks.join('\n\n');
 }
 
-function formatCycleFile(label, fileByLabel, changedFileMap) {
-  if (fileByLabel && changedFileMap) {
-    const file = fileByLabel.get(label);
-    if (file?.inDiff) {
-      const change = changedFileMap.get(file.path);
-      if (change) {
-        return `[\`${label}\`](${change.url})`;
-      }
-    }
-  }
-  return `\`${label}\``;
-}
-
-export function formatCycle(cycle, fileByLabel = null, changedFileMap = null) {
+export function formatCycle(cycle) {
   if (!Array.isArray(cycle) || cycle.length === 0) {
     return '';
   }
   if (cycle.length === 2) {
-    return `${formatCycleFile(cycle[0], fileByLabel, changedFileMap)} ⇄ ${formatCycleFile(cycle[1], fileByLabel, changedFileMap)}`;
+    return `\`${cycle[0]}\` ⇄ \`${cycle[1]}\``;
   }
-  return [...cycle, cycle[0]]
-    .map((file) => formatCycleFile(file, fileByLabel, changedFileMap))
-    .join(' → ');
+  return [...cycle, cycle[0]].map((file) => `\`${file}\``).join(' → ');
 }
 
 function renderMermaidBlock(diagram) {
   return ['```mermaid', diagram.trim(), '```'].join('\n');
 }
 
-export function renderDiffLinksLine(files, changedFileMap = new Map()) {
-  if (!Array.isArray(files) || !changedFileMap || files.length === 0) {
-    return '';
-  }
-  const seen = new Set();
-  const links = [];
-  for (const file of files) {
-    if (!file?.inDiff || !file.path || seen.has(file.path)) {
-      continue;
-    }
-    const change = changedFileMap.get(file.path);
-    if (!change) {
-      continue;
-    }
-    seen.add(file.path);
-    links.push(`[\`${file.label}\`](${change.url})`);
-  }
-  if (links.length === 0) {
-    return '';
-  }
-  return `差分へのリンク: ${links.join(' / ')}`;
-}
-
-function renderCycleBlock(cycles, fileByLabel = null, changedFileMap = null) {
+function renderCycleBlock(cycles) {
   if (!Array.isArray(cycles) || cycles.length === 0) {
     return '';
   }
   if (cycles.length === 1) {
-    return `循環依存を検出: ${formatCycle(cycles[0], fileByLabel, changedFileMap)}`;
+    return `循環依存を検出: ${formatCycle(cycles[0])}`;
   }
   return [
     '循環依存を検出:',
-    ...cycles.map((cycle) => `- ${formatCycle(cycle, fileByLabel, changedFileMap)}`),
+    ...cycles.map((cycle) => `- ${formatCycle(cycle)}`),
   ].join('\n');
 }
 
-export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
+export function renderGoDiagramSections(goReport) {
   if (!goReport || !Array.isArray(goReport.packages)) {
     return '';
   }
@@ -368,19 +330,13 @@ export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
 
   if (packages.length === 1) {
     const [pkg] = packages;
-    const files = Array.isArray(pkg.files) ? pkg.files : [];
-    const fileByLabel = new Map(files.map((file) => [file.label, file]));
     const depBlocks = [
       '## ファイル依存関係',
       `対象: \`${pkg.dir}\``,
       GO_DIAGRAM_SCOPE_NOTE,
       renderMermaidBlock(pkg.depGraph),
     ];
-    const depDiffLinks = renderDiffLinksLine(files, changedFileMap);
-    if (depDiffLinks) {
-      depBlocks.push(depDiffLinks);
-    }
-    const cycleBlock = renderCycleBlock(pkg.cycles, fileByLabel, changedFileMap);
+    const cycleBlock = renderCycleBlock(pkg.cycles);
     if (cycleBlock) {
       depBlocks.push(cycleBlock);
     }
@@ -388,12 +344,7 @@ export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
 
     const classDiagram = typeof pkg.classDiagram === 'string' ? pkg.classDiagram.trim() : '';
     if (classDiagram) {
-      const classBlocks = ['## 型の図', renderMermaidBlock(classDiagram)];
-      const structDiffLinks = renderDiffLinksLine(pkg.structFiles, changedFileMap);
-      if (structDiffLinks) {
-        classBlocks.push(structDiffLinks);
-      }
-      sections.push(classBlocks.join('\n\n'));
+      sections.push(['## 型の図', renderMermaidBlock(classDiagram)].join('\n\n'));
     }
 
     return sections.join('\n\n');
@@ -401,14 +352,8 @@ export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
 
   const depBlocks = ['## ファイル依存関係', GO_DIAGRAM_SCOPE_NOTE];
   for (const pkg of packages) {
-    const files = Array.isArray(pkg.files) ? pkg.files : [];
-    const fileByLabel = new Map(files.map((file) => [file.label, file]));
     depBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.depGraph));
-    const depDiffLinks = renderDiffLinksLine(files, changedFileMap);
-    if (depDiffLinks) {
-      depBlocks.push(depDiffLinks);
-    }
-    const cycleBlock = renderCycleBlock(pkg.cycles, fileByLabel, changedFileMap);
+    const cycleBlock = renderCycleBlock(pkg.cycles);
     if (cycleBlock) {
       depBlocks.push(cycleBlock);
     }
@@ -422,10 +367,6 @@ export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
     const classBlocks = ['## 型の図'];
     for (const pkg of packagesWithClasses) {
       classBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.classDiagram));
-      const structDiffLinks = renderDiffLinksLine(pkg.structFiles, changedFileMap);
-      if (structDiffLinks) {
-        classBlocks.push(structDiffLinks);
-      }
     }
     sections.push(classBlocks.join('\n\n'));
   }
@@ -433,7 +374,7 @@ export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
   return sections.join('\n\n');
 }
 
-export function renderCommentBody({ treeHtml, stackText, goReport, changedFileMap = new Map() }) {
+export function renderCommentBody({ treeHtml, stackText, goReport }) {
   const base = [
     COMMENT_MARKER,
     '',
@@ -451,7 +392,7 @@ export function renderCommentBody({ treeHtml, stackText, goReport, changedFileMa
     '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー / [D] 削除',
   ].join('\n');
 
-  const goSections = renderGoDiagramSections(goReport, changedFileMap);
+  const goSections = renderGoDiagramSections(goReport);
   return goSections ? `${base}\n\n${goSections}` : base;
 }
 
@@ -630,7 +571,7 @@ async function main() {
     changedFileMap,
   );
   const stackText = renderStackDiagram(openPrs, currentPr.number, defaultBranch);
-  const body = renderCommentBody({ treeHtml, stackText, goReport, changedFileMap });
+  const body = renderCommentBody({ treeHtml, stackText, goReport });
 
   const existing = findExistingComment(rawComments, COMMENT_MARKER);
   if (existing && existing.body === body) {
