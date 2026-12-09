@@ -6,9 +6,25 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
+
+func runCLI(args []string, stdin string) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	code := run(args, strings.NewReader(stdin), &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func mustRunCLI(t *testing.T, args []string, stdin string) string {
+	t.Helper()
+	code, stdout, stderr := runCLI(args, stdin)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr)
+	}
+	return stdout
+}
 
 func writeFiles(t *testing.T, root string, files map[string]string) {
 	t.Helper()
@@ -275,41 +291,34 @@ func TestNoStructsSerializesEmptyArraysNotNull(t *testing.T) {
 		"main.go": "package main\n\nfunc main() {}\n",
 	})
 
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"-root", dir}, strings.NewReader(""), &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr.String())
-	}
-	assertNoNullJSON(t, stdout.String())
-	if !strings.Contains(stdout.String(), `"cycles":[]`) {
-		t.Errorf("expected empty cycles array, got: %s", stdout.String())
-	}
-	if strings.Contains(stdout.String(), `"files"`) || strings.Contains(stdout.String(), `"structFiles"`) {
-		t.Errorf("expected JSON not to emit files or structFiles, got: %s", stdout.String())
+	stdout := mustRunCLI(t, []string{"-root", dir}, "")
+	assertNoNullJSON(t, stdout)
+	if !strings.Contains(stdout, `"cycles":[]`) {
+		t.Errorf("expected empty cycles array, got: %s", stdout)
 	}
 
 	var raw struct {
 		Packages []map[string]any `json:"packages"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &raw); err != nil {
+	if err := json.Unmarshal([]byte(stdout), &raw); err != nil {
 		t.Fatalf("unmarshal raw JSON: %v", err)
 	}
 	if len(raw.Packages) != 1 {
 		t.Fatalf("expected 1 package in raw JSON, got %d", len(raw.Packages))
 	}
-	if _, ok := raw.Packages[0]["files"]; ok {
-		t.Errorf("unexpected 'files' key in package JSON: %+v", raw.Packages[0])
+	keys := make([]string, 0, len(raw.Packages[0]))
+	for k := range raw.Packages[0] {
+		keys = append(keys, k)
 	}
-	if _, ok := raw.Packages[0]["structFiles"]; ok {
-		t.Errorf("unexpected 'structFiles' key in package JSON: %+v", raw.Packages[0])
+	sort.Strings(keys)
+	wantKeys := []string{"classDiagram", "cycles", "depGraph", "dir"}
+	if !reflect.DeepEqual(keys, wantKeys) {
+		t.Errorf("package JSON keys = %v, want %v", keys, wantKeys)
 	}
 
 	var report RepoReport
-	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(report.Packages) != 1 {
-		t.Fatalf("expected 1 package, got %d", len(report.Packages))
 	}
 	pkg := report.Packages[0]
 	if pkg.ClassDiagram != "" || len(pkg.Cycles) != 0 {
@@ -324,16 +333,9 @@ func TestEmptyStructRendersCompactClassLine(t *testing.T) {
 		"main.go": "package main\n\ntype Marker struct{}\n",
 	})
 
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"-root", dir}, strings.NewReader(""), &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr.String())
-	}
-	assertNoNullJSON(t, stdout.String())
-
-	var report RepoReport
-	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
-		t.Fatalf("unmarshal: %v", err)
+	report, err := GenerateReport(dir)
+	if err != nil {
+		t.Fatalf("GenerateReport failed: %v", err)
 	}
 	wantClass := "classDiagram\n    class Marker"
 	if report.Packages[0].ClassDiagram != wantClass {
@@ -567,19 +569,15 @@ func TestCycleDetection(t *testing.T) {
 			"c.go":   "package dag\n\nfunc C() {}\n",
 		})
 
-		var stdout, stderr bytes.Buffer
-		code := run([]string{"-root", dir}, strings.NewReader(""), &stdout, &stderr)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr.String())
+		stdout := mustRunCLI(t, []string{"-root", dir}, "")
+		if !strings.Contains(stdout, `"cycles":[]`) {
+			t.Errorf("expected JSON to contain %q, got: %s", `"cycles":[]`, stdout)
 		}
-		if !strings.Contains(stdout.String(), `"cycles":[]`) {
-			t.Errorf("expected JSON to contain %q, got: %s", `"cycles":[]`, stdout.String())
-		}
-		assertNoNullJSON(t, stdout.String())
+		assertNoNullJSON(t, stdout)
 	})
 }
 
-func TestScopedOneHopChain(t *testing.T) {
+func TestScopedOneHopChainAndStructFiltering(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"pkg/go.mod": "module example.com/chain\n\ngo 1.22\n",
@@ -609,12 +607,22 @@ type C struct {
 	D D
 }
 
+func (c *C) Kept() {}
+
+func (c *C) ToOutOfScope() D {
+	return D{}
+}
+
 func RunC() { RunD() }
 `,
 		"pkg/d.go": `package chain
 
 type D struct {
 	Val int
+}
+
+func (c *C) OmittedMethod() D {
+	return D{}
 }
 
 func RunD() {}
@@ -645,13 +653,24 @@ func RunD() {}
 		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
 	}
 
-	for _, want := range []string{"class A {", "class B {", "class BExtra {", "class C {", "A *-- B", "B *-- C"} {
+	for _, want := range []string{
+		"class A {",
+		"class B {",
+		"class BExtra {",
+		"class C {",
+		"+Kept()",
+		"+ToOutOfScope() D",
+		"A *-- B",
+		"B *-- C",
+	} {
 		if !strings.Contains(pkg.ClassDiagram, want) {
 			t.Errorf("ClassDiagram missing %q:\n%s", want, pkg.ClassDiagram)
 		}
 	}
-	if strings.Contains(pkg.ClassDiagram, "class D") || strings.Contains(pkg.ClassDiagram, "C *-- D") {
-		t.Errorf("ClassDiagram should exclude out-of-scope D:\n%s", pkg.ClassDiagram)
+	for _, unwanted := range []string{"class D", "OmittedMethod", "C *-- D", "C ..> D"} {
+		if strings.Contains(pkg.ClassDiagram, unwanted) {
+			t.Errorf("ClassDiagram unexpectedly contains %q:\n%s", unwanted, pkg.ClassDiagram)
+		}
 	}
 }
 
@@ -726,79 +745,6 @@ func TestScopedCycleDetection(t *testing.T) {
 	})
 }
 
-func TestScopedStructsAndOutOfScopeMethods(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"app/go.mod": "module example.com/structs_scope\n\ngo 1.22\n",
-		"app/b.go": `package app
-
-type B struct {
-	C *C
-}
-`,
-		"app/c.go": `package app
-
-type C struct {
-	D *D
-}
-
-func (c *C) Kept() {}
-
-func (c *C) ToOutOfScope() D {
-	return D{}
-}
-`,
-		"app/d.go": `package app
-
-type D struct {
-	ID int
-}
-
-func (c *C) OmittedMethod() D {
-	return D{}
-}
-`,
-		"app/helper.go": `package app
-
-func Helper() {
-	_ = B{}
-}
-`,
-	})
-
-	report, err := GenerateScopedReport(dir, []string{"app/b.go"})
-	if err != nil {
-		t.Fatalf("GenerateScopedReport failed: %v", err)
-	}
-	if len(report.Packages) != 1 {
-		t.Fatalf("expected 1 package, got %d", len(report.Packages))
-	}
-	pkg := report.Packages[0]
-
-	wantDepGraph := strings.Join([]string{
-		`graph LR`,
-		`    f0["b.go"]`,
-		`    f1["c.go [影響]"]`,
-		`    f2["helper.go [影響]"]`,
-		`    f0 -->|"C"| f1`,
-		`    f2 -->|"B"| f0`,
-	}, "\n")
-	if pkg.DepGraph != wantDepGraph {
-		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
-	}
-
-	for _, want := range []string{"class B {", "class C {", "+Kept()", "+ToOutOfScope() D", "B *-- C"} {
-		if !strings.Contains(pkg.ClassDiagram, want) {
-			t.Errorf("ClassDiagram missing %q:\n%s", want, pkg.ClassDiagram)
-		}
-	}
-	for _, unwanted := range []string{"class D", "OmittedMethod", "C *-- D", "C ..> D"} {
-		if strings.Contains(pkg.ClassDiagram, unwanted) {
-			t.Errorf("ClassDiagram unexpectedly contains %q:\n%s", unwanted, pkg.ClassDiagram)
-		}
-	}
-}
-
 func TestScopedDotDirAndIgnoredDirs(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
@@ -866,13 +812,9 @@ func TestScopedNoChangedGoFilesViaCLI(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := run([]string{"-root", dir, "-changed-stdin"}, strings.NewReader(tc.input), &stdout, &stderr)
-			if code != 0 {
-				t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr.String())
-			}
-			if stdout.String() != "{\"packages\":[]}\n" {
-				t.Errorf("stdout = %q, want {\"packages\":[]}\\n", stdout.String())
+			stdout := mustRunCLI(t, []string{"-root", dir, "-changed-stdin"}, tc.input)
+			if stdout != "{\"packages\":[]}\n" {
+				t.Errorf("stdout = %q, want {\"packages\":[]}\\n", stdout)
 			}
 		})
 	}
@@ -892,23 +834,18 @@ func TestEmptyOrIgnoredRepository(t *testing.T) {
 		"empty_mod/a_test.go": "package empty\n",
 	})
 
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"-root", dir}, strings.NewReader(""), &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("expected exit 0, got %d (stderr: %s)", code, stderr.String())
-	}
-	if stdout.String() != "{\"packages\":[]}\n" {
-		t.Errorf("expected {\"packages\":[]}\\n, got %q", stdout.String())
+	stdout := mustRunCLI(t, []string{"-root", dir}, "")
+	if stdout != "{\"packages\":[]}\n" {
+		t.Errorf("expected {\"packages\":[]}\\n, got %q", stdout)
 	}
 }
 
 func TestCLIErrorOnInvalidRoot(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"-root", filepath.Join(t.TempDir(), "does-not-exist")}, strings.NewReader(""), &stdout, &stderr)
+	code, _, stderr := runCLI([]string{"-root", filepath.Join(t.TempDir(), "does-not-exist")}, "")
 	if code == 0 {
 		t.Fatalf("expected non-zero exit code for missing root")
 	}
-	if stderr.Len() == 0 {
+	if stderr == "" {
 		t.Errorf("expected error message on stderr")
 	}
 }
@@ -927,12 +864,11 @@ func TestCLIErrorOnInvalidChangedStdinJSON(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := run([]string{"-root", dir, "-changed-stdin"}, strings.NewReader(tc.input), &stdout, &stderr)
+			code, stdout, stderr := runCLI([]string{"-root", dir, "-changed-stdin"}, tc.input)
 			if code != 1 {
-				t.Fatalf("expected exit 1, got %d (stdout: %s)", code, stdout.String())
+				t.Fatalf("expected exit 1, got %d (stdout: %s)", code, stdout)
 			}
-			if stderr.Len() == 0 {
+			if stderr == "" {
 				t.Errorf("expected error message on stderr")
 			}
 		})
@@ -950,18 +886,14 @@ func TestRealRepoSmoke(t *testing.T) {
 	}
 
 	t.Run("unfiltered report includes transcribe full Mermaid graphs and cycles", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		code := run([]string{"-root", repoRoot}, strings.NewReader(""), &stdout, &stderr)
-		if code != 0 {
-			t.Fatalf("CLI failed with code %d: %s", code, stderr.String())
-		}
-		if !strings.HasSuffix(stdout.String(), "\n") {
+		stdout := mustRunCLI(t, []string{"-root", repoRoot}, "")
+		if !strings.HasSuffix(stdout, "\n") {
 			t.Errorf("expected trailing newline in CLI JSON output")
 		}
-		assertNoNullJSON(t, stdout.String())
+		assertNoNullJSON(t, stdout)
 
 		var report RepoReport
-		if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 			t.Fatalf("unmarshal CLI JSON: %v", err)
 		}
 
@@ -1041,19 +973,12 @@ func TestRealRepoSmoke(t *testing.T) {
 	})
 
 	t.Run("scoped report on .github/scripts/go-diagrams produces valid Mermaid without nested tildes", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
 		input := `[".github/scripts/go-diagrams/main.go",".github/scripts/go-diagrams/analyze.go"]`
-		code := run([]string{"-root", repoRoot, "-changed-stdin"}, strings.NewReader(input), &stdout, &stderr)
-		if code != 0 {
-			t.Fatalf("CLI failed with code %d: %s", code, stderr.String())
-		}
-		assertNoNullJSON(t, stdout.String())
-		if strings.Contains(stdout.String(), `"files"`) || strings.Contains(stdout.String(), `"structFiles"`) {
-			t.Errorf("unexpected files/structFiles key in JSON output:\n%s", stdout.String())
-		}
+		stdout := mustRunCLI(t, []string{"-root", repoRoot, "-changed-stdin"}, input)
+		assertNoNullJSON(t, stdout)
 
 		var report RepoReport
-		if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 			t.Fatalf("unmarshal CLI JSON: %v", err)
 		}
 		if len(report.Packages) != 1 {
