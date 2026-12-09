@@ -826,3 +826,105 @@ func (w *refWalker) walkFieldTypes(fields *ast.FieldList) {
 		w.walkExpr(f.Type)
 	}
 }
+
+func (w *refWalker) walkStmt(stmt ast.Stmt) {
+	if stmt == nil {
+		return
+	}
+	switch s := stmt.(type) {
+	case *ast.DeclStmt:
+		w.walkDecl(s.Decl)
+	case *ast.LabeledStmt:
+		w.walkStmt(s.Stmt)
+	case *ast.ExprStmt:
+		w.walkExpr(s.X)
+	case *ast.SendStmt:
+		w.walkExpr(s.Chan)
+		w.walkExpr(s.Value)
+	case *ast.IncDecStmt:
+		w.walkExpr(s.X)
+	case *ast.AssignStmt:
+		for _, rhs := range s.Rhs {
+			w.walkExpr(rhs)
+		}
+		if s.Tok == token.DEFINE {
+			for _, lhs := range s.Lhs {
+				w.declareOrWalk(lhs)
+			}
+		} else {
+			for _, lhs := range s.Lhs {
+				w.walkExpr(lhs)
+			}
+		}
+	case *ast.GoStmt:
+		w.walkExpr(s.Call)
+	case *ast.DeferStmt:
+		w.walkExpr(s.Call)
+	case *ast.ReturnStmt:
+		for _, res := range s.Results {
+			w.walkExpr(res)
+		}
+	case *ast.BlockStmt:
+		w.scopes.push()
+		for _, sub := range s.List {
+			w.walkStmt(sub)
+		}
+		w.scopes.pop()
+	case *ast.IfStmt:
+		w.scopes.push()
+		w.walkStmt(s.Init)
+		w.walkExpr(s.Cond)
+		w.walkStmt(s.Body)
+		w.walkStmt(s.Else)
+		w.scopes.pop()
+	case *ast.CaseClause:
+		w.scopes.push()
+		for _, expr := range s.List {
+			w.walkExpr(expr)
+		}
+		for _, sub := range s.Body {
+			w.walkStmt(sub)
+		}
+		w.scopes.pop()
+	case *ast.SwitchStmt:
+		w.scopes.push()
+		w.walkStmt(s.Init)
+		w.walkExpr(s.Tag)
+		w.walkStmt(s.Body)
+		w.scopes.pop()
+	case *ast.TypeSwitchStmt:
+		w.scopes.push()
+		w.walkStmt(s.Init)
+		w.walkStmt(s.Assign)
+		w.walkStmt(s.Body)
+		w.scopes.pop()
+	case *ast.CommClause:
+		w.scopes.push()
+		w.walkStmt(s.Comm)
+		for _, sub := range s.Body {
+			w.walkStmt(sub)
+		}
+		w.scopes.pop()
+	case *ast.SelectStmt:
+		w.walkStmt(s.Body)
+	case *ast.ForStmt:
+		w.scopes.push()
+		w.walkStmt(s.Init)
+		w.walkExpr(s.Cond)
+		w.walkStmt(s.Post)
+		w.walkStmt(s.Body)
+		w.scopes.pop()
+	case *ast.RangeStmt:
+		w.scopes.push()
+		w.walkExpr(s.X)
+		if s.Tok == token.DEFINE {
+			w.declareOrWalk(s.Key)
+			w.declareOrWalk(s.Value)
+		} else {
+			w.walkExpr(s.Key)
+			w.walkExpr(s.Value)
+		}
+		w.walkStmt(s.Body)
+		w.scopes.pop()
+	}
+}
