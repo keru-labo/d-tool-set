@@ -1032,3 +1032,82 @@ func (w *refWalker) walkExpr(expr ast.Expr) {
 		w.walkExpr(e.Value)
 	}
 }
+
+func (w *refWalker) handleIdent(name string) {
+	if name == "" || name == "_" {
+		return
+	}
+	if w.scopes.isShadowed(name) {
+		return
+	}
+	if _, isImport := w.file.allImportNames[name]; isImport {
+		return
+	}
+	if targetFile, ok := w.pkg.topLevelSymbols[name]; ok {
+		w.addEdge(targetFile, name)
+		return
+	}
+	if ast.IsExported(name) {
+		for _, ref := range w.file.dotImports {
+			if targetFile, ok := ref.pkg.topLevelSymbols[name]; ok {
+				ref.matched = true
+				w.addEdge(targetFile, name)
+			}
+		}
+	}
+}
+
+func tarjanSCC(n int, adj [][]int) [][]int {
+	index := 0
+	indices := make([]int, n)
+	lowlink := make([]int, n)
+	onStack := make([]bool, n)
+	for i := range indices {
+		indices[i] = -1
+	}
+	var stack []int
+	var sccs [][]int
+
+	var strongConnect func(v int)
+	strongConnect = func(v int) {
+		indices[v] = index
+		lowlink[v] = index
+		index++
+		stack = append(stack, v)
+		onStack[v] = true
+
+		for _, w := range adj[v] {
+			if indices[w] == -1 {
+				strongConnect(w)
+				if lowlink[w] < lowlink[v] {
+					lowlink[v] = lowlink[w]
+				}
+			} else if onStack[w] {
+				if indices[w] < lowlink[v] {
+					lowlink[v] = indices[w]
+				}
+			}
+		}
+
+		if lowlink[v] == indices[v] {
+			var comp []int
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[w] = false
+				comp = append(comp, w)
+				if w == v {
+					break
+				}
+			}
+			sccs = append(sccs, comp)
+		}
+	}
+
+	for v := 0; v < n; v++ {
+		if indices[v] == -1 {
+			strongConnect(v)
+		}
+	}
+	return sccs
+}
