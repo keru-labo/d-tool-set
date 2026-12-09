@@ -22,46 +22,58 @@ type RepoReport struct {
 }
 
 type PackageReport struct {
-	Dir          string     `json:"dir"`
-	DepGraph     string     `json:"depGraph"`
-	Cycles       [][]string `json:"cycles"`
-	ClassDiagram string     `json:"classDiagram"`
+	Dir          string       `json:"dir"`
+	Files        []FileNode   `json:"files"`
+	Edges        []DepEdge    `json:"edges"`
+	Cycles       [][]string   `json:"cycles"`
+	Structs      []StructNode `json:"structs"`
+	Compositions []StructRel  `json:"compositions"`
+	Dependencies []StructDep  `json:"dependencies"`
 }
 
-type depEdge struct {
-	from    string
-	to      string
-	symbols []string
+type FileNode struct {
+	Label  string `json:"label"`
+	Path   string `json:"path"`
+	InDiff bool   `json:"inDiff"`
 }
 
-type structField struct {
-	exported bool
-	typeStr  string
-	name     string
+type DepEdge struct {
+	From    string   `json:"from"`
+	To      string   `json:"to"`
+	Symbols []string `json:"symbols"`
 }
 
-type structMethod struct {
-	exported bool
-	name     string
-	params   string
-	returns  string
+type StructNode struct {
+	Name    string         `json:"name"`
+	File    string         `json:"file"`
+	Path    string         `json:"path"`
+	InDiff  bool           `json:"inDiff"`
+	Fields  []StructField  `json:"fields"`
+	Methods []StructMethod `json:"methods"`
 }
 
-type structInfo struct {
-	className string
-	fields    []structField
-	methods   []structMethod
+type StructField struct {
+	Exported bool   `json:"exported"`
+	Type     string `json:"type"`
+	Name     string `json:"name"`
 }
 
-type structRel struct {
-	from string
-	to   string
+type StructMethod struct {
+	Exported bool   `json:"exported"`
+	Name     string `json:"name"`
+	Params   string `json:"params"`
+	Returns  string `json:"returns"`
 }
 
-type structDep struct {
-	from   string
-	to     string
-	labels []string
+type StructRel struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type StructDep struct {
+	From   string   `json:"from"`
+	To     string   `json:"to"`
+	Labels []string `json:"labels"`
 }
 
 type structKey struct {
@@ -93,6 +105,7 @@ type analyzedPkg struct {
 
 type analyzedFile struct {
 	path            string
+	repoPath        string
 	label           string
 	astFile         *ast.File
 	allImportNames  map[string]struct{}
@@ -121,17 +134,25 @@ type parsedMethod struct {
 	decl     *ast.FuncDecl
 }
 
-func GenerateReport(root string) (RepoReport, error) {
+func validateRoot(root string) (string, error) {
 	cleanRoot := filepath.Clean(root)
 	info, err := os.Stat(cleanRoot)
 	if err != nil {
-		return RepoReport{}, fmt.Errorf("stat root %q: %w", root, err)
+		return "", fmt.Errorf("stat root %q: %w", root, err)
 	}
 	if !info.IsDir() {
-		return RepoReport{}, fmt.Errorf("root %q is not a directory", root)
+		return "", fmt.Errorf("root %q is not a directory", root)
+	}
+	return cleanRoot, nil
+}
+
+func GenerateReport(root string) (RepoReport, error) {
+	cleanRoot, err := validateRoot(root)
+	if err != nil {
+		return RepoReport{}, err
 	}
 
-	groups, err := discoverGroups(cleanRoot)
+	groups, err := discoverGroups(cleanRoot, nil)
 	if err != nil {
 		return RepoReport{}, err
 	}
@@ -140,11 +161,11 @@ func GenerateReport(root string) (RepoReport, error) {
 		Packages: make([]PackageReport, 0, len(groups)),
 	}
 	for _, g := range groups {
-		pkgReport, err := analyzeGroup(g)
+		allEdges, err := prepareGroup(g)
 		if err != nil {
 			return RepoReport{}, err
 		}
-		report.Packages = append(report.Packages, pkgReport)
+		report.Packages = append(report.Packages, buildPackageReport(g, allEdges, nil, nil))
 	}
 
 	sort.Slice(report.Packages, func(i, j int) bool {
@@ -153,7 +174,7 @@ func GenerateReport(root string) (RepoReport, error) {
 	return report, nil
 }
 
-func discoverGroups(root string) ([]*moduleGroup, error) {
+func discoverGroups(root string, allowedDotDirs map[string]struct{}) ([]*moduleGroup, error) {
 	modPaths := make(map[string]string)
 	goFilesByDir := make(map[string][]string)
 
@@ -163,8 +184,14 @@ func discoverGroups(root string) ([]*moduleGroup, error) {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if p != root && shouldSkipDir(name) {
-				return filepath.SkipDir
+			if p != root {
+				rel, relErr := filepath.Rel(root, p)
+				if relErr != nil {
+					return relErr
+				}
+				if shouldSkipDir(name, filepath.ToSlash(rel), allowedDotDirs) {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}
@@ -228,8 +255,13 @@ func discoverGroups(root string) ([]*moduleGroup, error) {
 			}
 		}
 		for _, f := range files {
+			relPath, err := filepath.Rel(root, f)
+			if err != nil {
+				return nil, err
+			}
 			pkg.files = append(pkg.files, &analyzedFile{
 				path:            f,
+				repoPath:        filepath.ToSlash(relPath),
 				allImportNames:  make(map[string]struct{}),
 				internalImports: make(map[string]*internalImportRef),
 			})
@@ -266,16 +298,27 @@ func discoverGroups(root string) ([]*moduleGroup, error) {
 	return groups, nil
 }
 
-func shouldSkipDir(name string) bool {
-	if strings.HasPrefix(name, ".") {
-		return true
-	}
+func isAlwaysIgnoredDir(name string) bool {
 	switch name {
-	case "vendor", "testdata", "node_modules":
+	case ".git", "vendor", "testdata", "node_modules":
 		return true
 	default:
 		return false
 	}
+}
+
+func shouldSkipDir(name, relSlash string, allowedDotDirs map[string]struct{}) bool {
+	if isAlwaysIgnoredDir(name) {
+		return true
+	}
+	if strings.HasPrefix(name, ".") {
+		if allowedDotDirs == nil {
+			return true
+		}
+		_, allowed := allowedDotDirs[relSlash]
+		return !allowed
+	}
+	return false
 }
 
 func parseGoModPath(goModFile string) (string, error) {
@@ -331,24 +374,49 @@ func findEnclosingModule(dir, root string, modPaths map[string]string) (string, 
 	return dir, ""
 }
 
-func analyzeGroup(g *moduleGroup) (PackageReport, error) {
+func prepareGroup(g *moduleGroup) ([]DepEdge, error) {
 	if err := parseGroupPass1(g); err != nil {
-		return PackageReport{}, err
+		return nil, err
 	}
 	resolveGroupImports(g)
 	assignStructClassNames(g)
+	return analyzeDependenciesPass2(g), nil
+}
 
-	files := collectSortedGroupFiles(g)
-	edges := analyzeDependenciesPass2(g)
-	cycles := detectCycles(files, edges)
-	structs, compositions, dependencies := analyzeStructs(g)
+func buildPackageReport(g *moduleGroup, edges []DepEdge, scope, inDiff map[string]bool) PackageReport {
+	files := make([]FileNode, 0)
+	for _, dir := range g.pkgDirs {
+		for _, f := range g.pkgs[dir].files {
+			if scope != nil && !scope[f.label] {
+				continue
+			}
+			files = append(files, FileNode{
+				Label:  f.label,
+				Path:   f.repoPath,
+				InDiff: inDiff[f.label],
+			})
+		}
+	}
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].Label < files[j].Label
+	})
+
+	labels := make([]string, len(files))
+	for i, f := range files {
+		labels[i] = f.Label
+	}
+	cycles := detectCycles(labels, edges)
+	structs, compositions, dependencies := analyzeStructs(g, scope, inDiff)
 
 	return PackageReport{
 		Dir:          g.relDir,
-		DepGraph:     renderDepGraph(files, edges),
+		Files:        files,
+		Edges:        edges,
 		Cycles:       cycles,
-		ClassDiagram: renderClassDiagram(structs, compositions, dependencies),
-	}, nil
+		Structs:      structs,
+		Compositions: compositions,
+		Dependencies: dependencies,
+	}
 }
 
 func parseGroupPass1(g *moduleGroup) error {
@@ -541,17 +609,6 @@ func sanitizeClassIdent(s string) string {
 	return b.String()
 }
 
-func collectSortedGroupFiles(g *moduleGroup) []string {
-	var files []string
-	for _, dir := range g.pkgDirs {
-		for _, f := range g.pkgs[dir].files {
-			files = append(files, f.label)
-		}
-	}
-	sort.Strings(files)
-	return files
-}
-
 type scopeStack struct {
 	frames []map[string]struct{}
 }
@@ -596,7 +653,7 @@ type refWalker struct {
 	edgeSyms map[edgeKey]map[string]struct{}
 }
 
-func analyzeDependenciesPass2(g *moduleGroup) []depEdge {
+func analyzeDependenciesPass2(g *moduleGroup) []DepEdge {
 	edgeSyms := make(map[edgeKey]map[string]struct{})
 
 	for _, dir := range g.pkgDirs {
@@ -640,24 +697,24 @@ func analyzeDependenciesPass2(g *moduleGroup) []depEdge {
 		}
 	}
 
-	edges := make([]depEdge, 0, len(edgeSyms))
+	edges := make([]DepEdge, 0, len(edgeSyms))
 	for k, symSet := range edgeSyms {
 		syms := make([]string, 0, len(symSet))
 		for sym := range symSet {
 			syms = append(syms, sym)
 		}
 		sort.Strings(syms)
-		edges = append(edges, depEdge{
-			from:    k.from,
-			to:      k.to,
-			symbols: syms,
+		edges = append(edges, DepEdge{
+			From:    k.from,
+			To:      k.to,
+			Symbols: syms,
 		})
 	}
 	sort.Slice(edges, func(i, j int) bool {
-		if edges[i].from != edges[j].from {
-			return edges[i].from < edges[j].from
+		if edges[i].From != edges[j].From {
+			return edges[i].From < edges[j].From
 		}
-		return edges[i].to < edges[j].to
+		return edges[i].To < edges[j].To
 	})
 	return edges
 }
@@ -1024,7 +1081,7 @@ func (w *refWalker) handleIdent(name string) {
 	}
 }
 
-func detectCycles(nodes []string, edges []depEdge) [][]string {
+func detectCycles(nodes []string, edges []DepEdge) [][]string {
 	n := len(nodes)
 	if n < 2 || len(edges) == 0 {
 		return [][]string{}
@@ -1037,8 +1094,8 @@ func detectCycles(nodes []string, edges []depEdge) [][]string {
 
 	adj := make([][]int, n)
 	for _, e := range edges {
-		u, okU := idxByNode[e.from]
-		v, okV := idxByNode[e.to]
+		u, okU := idxByNode[e.From]
+		v, okV := idxByNode[e.To]
 		if !okU || !okV || u == v {
 			continue
 		}
@@ -1211,16 +1268,17 @@ func tarjanSCC(n int, adj [][]int) [][]int {
 	return sccs
 }
 
-func analyzeStructs(g *moduleGroup) ([]structInfo, []structRel, []structDep) {
-	var structs []structInfo
-	compSet := make(map[structRel]struct{})
-	depMap := make(map[structRel]map[string]struct{})
+func analyzeStructs(g *moduleGroup, scope, inDiff map[string]bool) ([]StructNode, []StructRel, []StructDep) {
+	structs := make([]StructNode, 0)
+	scopedStructNames := make(map[string]bool)
+	compSet := make(map[StructRel]struct{})
+	depMap := make(map[StructRel]map[string]struct{})
 
 	addDep := func(from, to, label string) {
 		if from == to || to == "" {
 			return
 		}
-		rel := structRel{from: from, to: to}
+		rel := StructRel{From: from, To: to}
 		labels, ok := depMap[rel]
 		if !ok {
 			labels = make(map[string]struct{})
@@ -1232,32 +1290,43 @@ func analyzeStructs(g *moduleGroup) ([]structInfo, []structRel, []structDep) {
 	for _, dir := range g.pkgDirs {
 		pkg := g.pkgs[dir]
 		for _, ps := range pkg.structs {
+			if scope != nil && !scope[ps.file.label] {
+				continue
+			}
 			className := g.structClassName[structKey{pkgDir: pkg.dir, name: ps.name}]
-			info := structInfo{className: className}
+			scopedStructNames[className] = true
+			node := StructNode{
+				Name:    className,
+				File:    ps.file.label,
+				Path:    ps.file.repoPath,
+				InDiff:  inDiff[ps.file.label],
+				Fields:  make([]StructField, 0),
+				Methods: make([]StructMethod, 0),
+			}
 
 			if ps.structType.Fields != nil {
 				for _, field := range ps.structType.Fields.List {
 					typeStr := formatType(field.Type)
 					if len(field.Names) == 0 {
 						embName := extractEmbeddedName(field.Type)
-						info.fields = append(info.fields, structField{
-							exported: ast.IsExported(embName),
-							typeStr:  typeStr,
-							name:     embName,
+						node.Fields = append(node.Fields, StructField{
+							Exported: ast.IsExported(embName),
+							Type:     typeStr,
+							Name:     embName,
 						})
 						refs := make(map[string]struct{})
 						collectReferencedStructs(field.Type, pkg, ps.file, g, false, refs)
 						for target := range refs {
-							compSet[structRel{from: className, to: target}] = struct{}{}
+							compSet[StructRel{From: className, To: target}] = struct{}{}
 						}
 						continue
 					}
 
 					for _, name := range field.Names {
-						info.fields = append(info.fields, structField{
-							exported: ast.IsExported(name.Name),
-							typeStr:  typeStr,
-							name:     name.Name,
+						node.Fields = append(node.Fields, StructField{
+							Exported: ast.IsExported(name.Name),
+							Type:     typeStr,
+							Name:     name.Name,
 						})
 					}
 
@@ -1273,7 +1342,7 @@ func analyzeStructs(g *moduleGroup) ([]structInfo, []structRel, []structDep) {
 						compRefs := make(map[string]struct{})
 						collectReferencedStructs(field.Type, pkg, ps.file, g, false, compRefs)
 						for target := range compRefs {
-							compSet[structRel{from: className, to: target}] = struct{}{}
+							compSet[StructRel{From: className, To: target}] = struct{}{}
 						}
 
 						funcRefs := make(map[string]struct{})
@@ -1288,12 +1357,15 @@ func analyzeStructs(g *moduleGroup) ([]structInfo, []structRel, []structDep) {
 			}
 
 			for _, pm := range pkg.methodsByRecv[ps.name] {
+				if scope != nil && !scope[pm.file.label] {
+					continue
+				}
 				methodName := pm.decl.Name.Name
-				info.methods = append(info.methods, structMethod{
-					exported: ast.IsExported(methodName),
-					name:     methodName,
-					params:   formatParams(pm.decl.Type.Params),
-					returns:  formatReturns(pm.decl.Type.Results),
+				node.Methods = append(node.Methods, StructMethod{
+					Exported: ast.IsExported(methodName),
+					Name:     methodName,
+					Params:   formatParams(pm.decl.Type.Params),
+					Returns:  formatReturns(pm.decl.Type.Results),
 				})
 				refs := make(map[string]struct{})
 				collectFuncTypeRefs(pm.decl.Type, pm.pkg, pm.file, g, refs)
@@ -1302,46 +1374,52 @@ func analyzeStructs(g *moduleGroup) ([]structInfo, []structRel, []structDep) {
 				}
 			}
 
-			sort.Slice(info.methods, func(i, j int) bool {
-				return info.methods[i].name < info.methods[j].name
+			sort.Slice(node.Methods, func(i, j int) bool {
+				return node.Methods[i].Name < node.Methods[j].Name
 			})
-			structs = append(structs, info)
+			structs = append(structs, node)
 		}
 	}
 
 	sort.Slice(structs, func(i, j int) bool {
-		return structs[i].className < structs[j].className
+		return structs[i].Name < structs[j].Name
 	})
 
-	compositions := make([]structRel, 0, len(compSet))
+	compositions := make([]StructRel, 0, len(compSet))
 	for rel := range compSet {
+		if !scopedStructNames[rel.From] || !scopedStructNames[rel.To] {
+			continue
+		}
 		compositions = append(compositions, rel)
 	}
 	sort.Slice(compositions, func(i, j int) bool {
-		if compositions[i].from != compositions[j].from {
-			return compositions[i].from < compositions[j].from
+		if compositions[i].From != compositions[j].From {
+			return compositions[i].From < compositions[j].From
 		}
-		return compositions[i].to < compositions[j].to
+		return compositions[i].To < compositions[j].To
 	})
 
-	dependencies := make([]structDep, 0, len(depMap))
+	dependencies := make([]StructDep, 0, len(depMap))
 	for rel, labelSet := range depMap {
+		if !scopedStructNames[rel.From] || !scopedStructNames[rel.To] {
+			continue
+		}
 		labels := make([]string, 0, len(labelSet))
 		for l := range labelSet {
 			labels = append(labels, l)
 		}
 		sort.Strings(labels)
-		dependencies = append(dependencies, structDep{
-			from:   rel.from,
-			to:     rel.to,
-			labels: labels,
+		dependencies = append(dependencies, StructDep{
+			From:   rel.From,
+			To:     rel.To,
+			Labels: labels,
 		})
 	}
 	sort.Slice(dependencies, func(i, j int) bool {
-		if dependencies[i].from != dependencies[j].from {
-			return dependencies[i].from < dependencies[j].from
+		if dependencies[i].From != dependencies[j].From {
+			return dependencies[i].From < dependencies[j].From
 		}
-		return dependencies[i].to < dependencies[j].to
+		return dependencies[i].To < dependencies[j].To
 	})
 
 	return structs, compositions, dependencies
@@ -1506,14 +1584,22 @@ func formatType(expr ast.Expr) string {
 	case *ast.ArrayType:
 		elt := formatType(e.Elt)
 		if e.Len == nil {
-			raw = elt + "[]"
+			raw = "[]" + elt
 		} else {
-			raw = elt + "[" + formatArrayLen(e.Len) + "]"
+			raw = "[" + formatArrayLen(e.Len) + "]" + elt
 		}
 	case *ast.MapType:
-		raw = "map~" + formatType(e.Key) + ", " + formatType(e.Value) + "~"
+		raw = "map[" + formatType(e.Key) + "]" + formatType(e.Value)
 	case *ast.ChanType:
-		raw = "chan~" + formatType(e.Value) + "~"
+		val := formatType(e.Value)
+		switch e.Dir {
+		case ast.SEND:
+			raw = "chan<- " + val
+		case ast.RECV:
+			raw = "<-chan " + val
+		default:
+			raw = "chan " + val
+		}
 	case *ast.FuncType:
 		raw = "func"
 	case *ast.StructType:
@@ -1527,13 +1613,13 @@ func formatType(expr ast.Expr) string {
 	case *ast.Ellipsis:
 		raw = "..." + formatType(e.Elt)
 	case *ast.IndexExpr:
-		raw = formatType(e.X) + "~" + formatType(e.Index) + "~"
+		raw = formatType(e.X) + "[" + formatType(e.Index) + "]"
 	case *ast.IndexListExpr:
 		parts := make([]string, len(e.Indices))
 		for i, idx := range e.Indices {
 			parts[i] = formatType(idx)
 		}
-		raw = formatType(e.X) + "~" + strings.Join(parts, ", ") + "~"
+		raw = formatType(e.X) + "[" + strings.Join(parts, ", ") + "]"
 	case *ast.ParenExpr:
 		raw = formatType(e.X)
 	case *ast.UnaryExpr:
@@ -1543,21 +1629,21 @@ func formatType(expr ast.Expr) string {
 	default:
 		raw = "any"
 	}
-	return sanitizeMermaidType(raw)
+	return sanitizeTypeText(raw)
 }
 
 func formatArrayLen(expr ast.Expr) string {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
-		return sanitizeMermaidType(e.Value)
+		return sanitizeTypeText(e.Value)
 	case *ast.Ellipsis:
 		return "..."
 	case *ast.Ident:
-		return sanitizeMermaidType(e.Name)
+		return sanitizeTypeText(e.Name)
 	case *ast.SelectorExpr:
-		return sanitizeMermaidType(formatType(e.X) + "." + e.Sel.Name)
+		return sanitizeTypeText(formatType(e.X) + "." + e.Sel.Name)
 	case *ast.BinaryExpr:
-		return sanitizeMermaidType(formatArrayLen(e.X) + e.Op.String() + formatArrayLen(e.Y))
+		return sanitizeTypeText(formatArrayLen(e.X) + e.Op.String() + formatArrayLen(e.Y))
 	default:
 		return "N"
 	}
@@ -1575,7 +1661,7 @@ func formatParams(fields *ast.FieldList) string {
 			continue
 		}
 		for _, name := range f.Names {
-			parts = append(parts, sanitizeMermaidType(name.Name)+" "+t)
+			parts = append(parts, sanitizeTypeText(name.Name)+" "+t)
 		}
 	}
 	return strings.Join(parts, ", ")
@@ -1599,12 +1685,9 @@ func formatReturns(fields *ast.FieldList) string {
 	return strings.Join(parts, ", ")
 }
 
-func sanitizeMermaidType(s string) string {
-	s = strings.ReplaceAll(s, "\"", "")
-	s = strings.ReplaceAll(s, "\n", " ")
+func sanitizeTypeText(s string) string {
 	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\t", " ")
-	s = strings.ReplaceAll(s, "{", "")
-	s = strings.ReplaceAll(s, "}", "")
 	return strings.TrimSpace(s)
 }
