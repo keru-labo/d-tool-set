@@ -9,11 +9,7 @@ const GO_DIAGRAMS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'go-diagra
 export const COMMENT_MARKER = '<!-- pr-structure-diagram -->';
 
 export const GO_DIAGRAM_SCOPE_NOTE =
-  '範囲: 差分ファイルと、差分ファイルが参照する依存先・差分ファイルを参照する依存元（各1ホップ）のみ表示します（差分ファイル名は Files changed へリンク、`[影響]` は差分外）。';
-
-export const MAX_EDGE_SYMBOLS = 5;
-
-const STRUCT_RELATION_LEGEND = '関係: *-- フィールド保持 / ..> メソッド・関数参照';
+  '範囲: 差分ファイルと、差分ファイルが参照する依存先・差分ファイルを参照する依存元（各1ホップ）のみ表示します（`[影響]` は差分外）。';
 
 export const CHANGE_MARKER_BY_STATUS = Object.freeze({
   added: '◀ [A]',
@@ -291,28 +287,6 @@ export function renderStackDiagram(openPrs, currentPrNumber, defaultBranch = 'ma
   return blocks.join('\n\n');
 }
 
-export function formatEdgeSymbols(symbols) {
-  if (!Array.isArray(symbols) || symbols.length === 0) {
-    return '';
-  }
-  if (symbols.length <= MAX_EDGE_SYMBOLS) {
-    return symbols.join(', ');
-  }
-  const visibleCount = MAX_EDGE_SYMBOLS - 1;
-  return `${symbols.slice(0, visibleCount).join(', ')}, ... (+${symbols.length - visibleCount})`;
-}
-
-function formatFileNodeHtml(file, changedFileMap) {
-  if (!file.inDiff) {
-    return `${escapeHtml(file.label)} [影響]`;
-  }
-  const change = changedFileMap?.get(file.path);
-  if (change) {
-    return `<a href="${escapeHtml(change.url)}">${escapeHtml(file.label)}</a>`;
-  }
-  return escapeHtml(file.label);
-}
-
 function formatCycleFile(label, fileByLabel, changedFileMap) {
   if (fileByLabel && changedFileMap) {
     const file = fileByLabel.get(label);
@@ -338,8 +312,31 @@ export function formatCycle(cycle, fileByLabel = null, changedFileMap = null) {
     .join(' → ');
 }
 
-function renderPreCodeBlock(html) {
-  return `<pre><code>${html}\n</code></pre>`;
+function renderMermaidBlock(diagram) {
+  return ['```mermaid', diagram.trim(), '```'].join('\n');
+}
+
+export function renderDiffLinksLine(files, changedFileMap = new Map()) {
+  if (!Array.isArray(files) || !changedFileMap || files.length === 0) {
+    return '';
+  }
+  const seen = new Set();
+  const links = [];
+  for (const file of files) {
+    if (!file?.inDiff || !file.path || seen.has(file.path)) {
+      continue;
+    }
+    const change = changedFileMap.get(file.path);
+    if (!change) {
+      continue;
+    }
+    seen.add(file.path);
+    links.push(`[\`${file.label}\`](${change.url})`);
+  }
+  if (links.length === 0) {
+    return '';
+  }
+  return `差分へのリンク: ${links.join(' / ')}`;
 }
 
 function renderCycleBlock(cycles, fileByLabel = null, changedFileMap = null) {
@@ -355,136 +352,13 @@ function renderCycleBlock(cycles, fileByLabel = null, changedFileMap = null) {
   ].join('\n');
 }
 
-export function renderDepGraphHtml(pkg, changedFileMap = new Map()) {
-  const files = Array.isArray(pkg?.files) ? pkg.files : [];
-  const edges = Array.isArray(pkg?.edges) ? pkg.edges : [];
-  const fileByLabel = new Map(files.map((file) => [file.label, file]));
-
-  const edgesByFrom = new Map();
-  const connectedLabels = new Set();
-  for (const edge of edges) {
-    connectedLabels.add(edge.from);
-    connectedLabels.add(edge.to);
-    const list = edgesByFrom.get(edge.from);
-    if (list) {
-      list.push(edge);
-    } else {
-      edgesByFrom.set(edge.from, [edge]);
-    }
-  }
-
-  const lines = [];
-  for (const file of files) {
-    const outgoing = edgesByFrom.get(file.label) ?? [];
-    const sourceHtml = formatFileNodeHtml(file, changedFileMap);
-    if (outgoing.length > 0) {
-      lines.push(sourceHtml);
-      for (let i = 0; i < outgoing.length; i += 1) {
-        const edge = outgoing[i];
-        const connector = i === outgoing.length - 1 ? '└──▶ ' : '├──▶ ';
-        const targetFile = fileByLabel.get(edge.to);
-        const targetHtml = targetFile
-          ? formatFileNodeHtml(targetFile, changedFileMap)
-          : escapeHtml(edge.to);
-        const symbolsText = formatEdgeSymbols(edge.symbols);
-        const suffix = symbolsText ? ` (${escapeHtml(symbolsText)})` : '';
-        lines.push(`${connector}${targetHtml}${suffix}`);
-      }
-    } else if (!connectedLabels.has(file.label)) {
-      lines.push(`${sourceHtml} (依存なし)`);
-    }
-  }
-
-  return lines.join('\n');
-}
-
-export function renderStructDiagramHtml(pkg, changedFileMap = new Map()) {
-  const structs = Array.isArray(pkg?.structs) ? pkg.structs : [];
-  if (structs.length === 0) {
-    return '';
-  }
-
-  const structByName = new Map(structs.map((st) => [st.name, st]));
-  const compositionsByFrom = new Map();
-  for (const rel of pkg?.compositions ?? []) {
-    const list = compositionsByFrom.get(rel.from);
-    if (list) {
-      list.push(rel);
-    } else {
-      compositionsByFrom.set(rel.from, [rel]);
-    }
-  }
-  const dependenciesByFrom = new Map();
-  for (const dep of pkg?.dependencies ?? []) {
-    const list = dependenciesByFrom.get(dep.from);
-    if (list) {
-      list.push(dep);
-    } else {
-      dependenciesByFrom.set(dep.from, [dep]);
-    }
-  }
-
-  function formatTypeNameHtml(name) {
-    const st = structByName.get(name);
-    if (st?.inDiff) {
-      const change = changedFileMap?.get(st.path);
-      if (change) {
-        return `<a href="${escapeHtml(change.url)}">${escapeHtml(name)}</a>`;
-      }
-    }
-    return escapeHtml(name);
-  }
-
-  const blocks = [];
-  for (const st of structs) {
-    const typeHtml = formatTypeNameHtml(st.name);
-    const fileHtml = formatFileNodeHtml(
-      { label: st.file, path: st.path, inDiff: st.inDiff },
-      changedFileMap,
-    );
-    const lines = [`struct ${typeHtml} (${fileHtml})`];
-
-    for (const f of st.fields ?? []) {
-      lines.push(`  ${f.exported ? '+' : '-'} ${escapeHtml(f.name)} ${escapeHtml(f.type)}`);
-    }
-
-    for (const m of st.methods ?? []) {
-      const returnsSuffix = m.returns ? ` ${escapeHtml(m.returns)}` : '';
-      lines.push(
-        `  ${m.exported ? '+' : '-'} ${escapeHtml(m.name)}(${escapeHtml(m.params)})${returnsSuffix}`,
-      );
-    }
-
-    for (const rel of compositionsByFrom.get(st.name) ?? []) {
-      lines.push(`  *-- ${formatTypeNameHtml(rel.to)}`);
-    }
-
-    for (const dep of dependenciesByFrom.get(st.name) ?? []) {
-      const labelsText = Array.isArray(dep.labels) ? dep.labels.join(', ') : '';
-      const labelsSuffix = labelsText ? ` (${escapeHtml(labelsText)})` : '';
-      lines.push(`  ..&gt; ${formatTypeNameHtml(dep.to)}${labelsSuffix}`);
-    }
-
-    blocks.push(lines.join('\n'));
-  }
-
-  return blocks.join('\n\n');
-}
-
-function hasStructRelations(pkg) {
-  return (
-    (Array.isArray(pkg?.compositions) && pkg.compositions.length > 0) ||
-    (Array.isArray(pkg?.dependencies) && pkg.dependencies.length > 0)
-  );
-}
-
 export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
   if (!goReport || !Array.isArray(goReport.packages)) {
     return '';
   }
 
   const packages = goReport.packages.filter(
-    (pkg) => Array.isArray(pkg?.files) && pkg.files.length > 0,
+    (pkg) => typeof pkg?.depGraph === 'string' && pkg.depGraph.trim().length > 0,
   );
   if (packages.length === 0) {
     return '';
@@ -494,26 +368,32 @@ export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
 
   if (packages.length === 1) {
     const [pkg] = packages;
-    const fileByLabel = new Map(pkg.files.map((file) => [file.label, file]));
+    const files = Array.isArray(pkg.files) ? pkg.files : [];
+    const fileByLabel = new Map(files.map((file) => [file.label, file]));
     const depBlocks = [
       '## ファイル依存関係',
       `対象: \`${pkg.dir}\``,
       GO_DIAGRAM_SCOPE_NOTE,
-      renderPreCodeBlock(renderDepGraphHtml(pkg, changedFileMap)),
+      renderMermaidBlock(pkg.depGraph),
     ];
+    const depDiffLinks = renderDiffLinksLine(files, changedFileMap);
+    if (depDiffLinks) {
+      depBlocks.push(depDiffLinks);
+    }
     const cycleBlock = renderCycleBlock(pkg.cycles, fileByLabel, changedFileMap);
     if (cycleBlock) {
       depBlocks.push(cycleBlock);
     }
     sections.push(depBlocks.join('\n\n'));
 
-    const structHtml = renderStructDiagramHtml(pkg, changedFileMap);
-    if (structHtml) {
-      const structBlocks = ['## 型の図', renderPreCodeBlock(structHtml)];
-      if (hasStructRelations(pkg)) {
-        structBlocks.push(STRUCT_RELATION_LEGEND);
+    const classDiagram = typeof pkg.classDiagram === 'string' ? pkg.classDiagram.trim() : '';
+    if (classDiagram) {
+      const classBlocks = ['## 型の図', renderMermaidBlock(classDiagram)];
+      const structDiffLinks = renderDiffLinksLine(pkg.structFiles, changedFileMap);
+      if (structDiffLinks) {
+        classBlocks.push(structDiffLinks);
       }
-      sections.push(structBlocks.join('\n\n'));
+      sections.push(classBlocks.join('\n\n'));
     }
 
     return sections.join('\n\n');
@@ -521,8 +401,13 @@ export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
 
   const depBlocks = ['## ファイル依存関係', GO_DIAGRAM_SCOPE_NOTE];
   for (const pkg of packages) {
-    const fileByLabel = new Map(pkg.files.map((file) => [file.label, file]));
-    depBlocks.push(`### \`${pkg.dir}\``, renderPreCodeBlock(renderDepGraphHtml(pkg, changedFileMap)));
+    const files = Array.isArray(pkg.files) ? pkg.files : [];
+    const fileByLabel = new Map(files.map((file) => [file.label, file]));
+    depBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.depGraph));
+    const depDiffLinks = renderDiffLinksLine(files, changedFileMap);
+    if (depDiffLinks) {
+      depBlocks.push(depDiffLinks);
+    }
     const cycleBlock = renderCycleBlock(pkg.cycles, fileByLabel, changedFileMap);
     if (cycleBlock) {
       depBlocks.push(cycleBlock);
@@ -530,22 +415,19 @@ export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
   }
   sections.push(depBlocks.join('\n\n'));
 
-  const renderedStructPackages = [];
-  for (const pkg of packages) {
-    const structHtml = renderStructDiagramHtml(pkg, changedFileMap);
-    if (structHtml) {
-      renderedStructPackages.push({ pkg, structHtml });
+  const packagesWithClasses = packages.filter(
+    (pkg) => typeof pkg.classDiagram === 'string' && pkg.classDiagram.trim().length > 0,
+  );
+  if (packagesWithClasses.length > 0) {
+    const classBlocks = ['## 型の図'];
+    for (const pkg of packagesWithClasses) {
+      classBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.classDiagram));
+      const structDiffLinks = renderDiffLinksLine(pkg.structFiles, changedFileMap);
+      if (structDiffLinks) {
+        classBlocks.push(structDiffLinks);
+      }
     }
-  }
-  if (renderedStructPackages.length > 0) {
-    const structBlocks = ['## 型の図'];
-    for (const { pkg, structHtml } of renderedStructPackages) {
-      structBlocks.push(`### \`${pkg.dir}\``, renderPreCodeBlock(structHtml));
-    }
-    if (renderedStructPackages.some(({ pkg }) => hasStructRelations(pkg))) {
-      structBlocks.push(STRUCT_RELATION_LEGEND);
-    }
-    sections.push(structBlocks.join('\n\n'));
+    sections.push(classBlocks.join('\n\n'));
   }
 
   return sections.join('\n\n');

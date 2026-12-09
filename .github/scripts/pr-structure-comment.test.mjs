@@ -15,15 +15,13 @@ import {
   collectGoDiagrams,
   findExistingComment,
   formatCycle,
-  formatEdgeSymbols,
   normalizePullRequest,
   readEventContext,
   renderCommentBody,
-  renderDepGraphHtml,
+  renderDiffLinksLine,
   renderFileTree,
   renderGoDiagramSections,
   renderStackDiagram,
-  renderStructDiagramHtml,
 } from './pr-structure-comment.mjs';
 
 const REPO = 'keru-labo/d-tool-set';
@@ -501,149 +499,39 @@ test('formatCycle formats 2-node mutual cycles, 3+-node cycles, links diff files
   );
 });
 
-test('formatEdgeSymbols keeps up to 5 symbols and truncates longer lists with remaining count', () => {
-  assert.equal(formatEdgeSymbols([]), '');
-  assert.equal(formatEdgeSymbols(['A', 'B', 'C', 'D', 'E']), 'A, B, C, D, E');
-  assert.equal(formatEdgeSymbols(['A', 'B', 'C', 'D', 'E', 'F']), 'A, B, C, D, ... (+2)');
-  assert.equal(
-    formatEdgeSymbols(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9']),
-    'S1, S2, S3, S4, ... (+5)',
-  );
-});
-
-test('renderDepGraphHtml links diff files, marks impact files without links, renders isolated files, and truncates symbols', () => {
-  const pkg = {
-    dir: 'pkg/app',
-    files: [
-      { label: 'isolated.go', path: 'pkg/app/isolated.go', inDiff: true },
-      { label: 'main.go', path: 'pkg/app/main.go', inDiff: true },
-      { label: 'pipeline.go', path: 'pkg/app/pipeline.go', inDiff: false },
-      { label: 'timecode.go', path: 'pkg/app/timecode.go', inDiff: false },
-      { label: 'unmapped.go', path: 'pkg/app/unmapped.go', inDiff: true },
-    ],
-    edges: [
-      {
-        from: 'main.go',
-        to: 'pipeline.go',
-        symbols: ['Config', 'ExecDeps', 'Result', 'Segment', 'TimeRange', 'Transcribe'],
-      },
-      { from: 'main.go', to: 'timecode.go', symbols: ['ParseTimestamp'] },
-      { from: 'pipeline.go', to: 'timecode.go', symbols: [] },
-    ],
-  };
-
+test('renderDiffLinksLine formats diff file links, skips impact and unmapped files, deduplicates, and returns empty when none', () => {
   const changedFileMap = buildChangedFileMap(
     [
-      { filename: 'pkg/app/isolated.go', status: 'added' },
-      { filename: 'pkg/app/main.go', status: 'modified' },
+      { filename: 'pkg/app/a.go', status: 'modified' },
+      { filename: 'pkg/app/b.go', status: 'added' },
     ],
     PR_URL,
   );
+  const aUrl = buildDiffUrl(PR_URL, 'pkg/app/a.go');
+  const bUrl = buildDiffUrl(PR_URL, 'pkg/app/b.go');
 
-  const isolatedUrl = buildDiffUrl(PR_URL, 'pkg/app/isolated.go');
-  const mainUrl = buildDiffUrl(PR_URL, 'pkg/app/main.go');
+  const files = [
+    { label: 'a.go', path: 'pkg/app/a.go', inDiff: true },
+    { label: 'impact.go', path: 'pkg/app/impact.go', inDiff: false },
+    { label: 'unmapped.go', path: 'pkg/app/unmapped.go', inDiff: true },
+    { label: 'a.go', path: 'pkg/app/a.go', inDiff: true },
+    { label: 'b.go', path: 'pkg/app/b.go', inDiff: true },
+  ];
 
-  const expected = [
-    `<a href="${isolatedUrl}">isolated.go</a> (依存なし)`,
-    `<a href="${mainUrl}">main.go</a>`,
-    '├──▶ pipeline.go [影響] (Config, ExecDeps, Result, Segment, ... (+2))',
-    '└──▶ timecode.go [影響] (ParseTimestamp)',
-    'pipeline.go [影響]',
-    '└──▶ timecode.go [影響]',
-    'unmapped.go (依存なし)',
-  ].join('\n');
-
-  const rendered = renderDepGraphHtml(pkg, changedFileMap);
-  assert.equal(rendered, expected);
-  assert.equal(rendered.includes('<a href="">'), false);
-  assert.equal(rendered.includes('pipeline.go</a>'), false);
-  assert.equal(rendered.includes('timecode.go</a>'), false);
-});
-
-test('renderStructDiagramHtml links diff structs, files, and targets, leaves impact structs plain, and escapes HTML', () => {
-  const pkg = {
-    dir: 'pkg/stream',
-    structs: [
-      {
-        name: 'Dispatcher',
-        file: 'dispatch<1>.go',
-        path: 'pkg/stream/dispatch<1>.go',
-        inDiff: true,
-        fields: [
-          { exported: true, name: 'Events', type: '<-chan Event' },
-          { exported: false, name: 'items', type: 'map[string]*Item' },
-        ],
-        methods: [
-          { exported: true, name: 'Send', params: 'ch chan<- Event', returns: 'error' },
-          { exported: false, name: 'reset', params: '', returns: '' },
-        ],
-      },
-      {
-        name: 'Event',
-        file: 'event.go',
-        path: 'pkg/stream/event.go',
-        inDiff: true,
-        fields: [{ exported: true, name: 'Kind', type: 'string' }],
-        methods: [],
-      },
-      {
-        name: 'Item',
-        file: 'item.go',
-        path: 'pkg/stream/item.go',
-        inDiff: false,
-        fields: [{ exported: true, name: 'ID', type: 'int' }],
-        methods: [],
-      },
-    ],
-    compositions: [
-      { from: 'Dispatcher', to: 'Event' },
-      { from: 'Dispatcher', to: 'Item' },
-    ],
-    dependencies: [
-      { from: 'Dispatcher', to: 'Event', labels: ['Send', 'Emit<raw>'] },
-      { from: 'Dispatcher', to: 'Item', labels: ['Lookup'] },
-    ],
-  };
-
-  const prUrlWithQuery = `${PR_URL}?a=1&b="2"`;
-  const changedFileMap = buildChangedFileMap(
-    [
-      { filename: 'pkg/stream/dispatch<1>.go', status: 'modified' },
-      { filename: 'pkg/stream/event.go', status: 'added' },
-    ],
-    prUrlWithQuery,
+  assert.equal(
+    renderDiffLinksLine(files, changedFileMap),
+    `差分へのリンク: [\`a.go\`](${aUrl}) / [\`b.go\`](${bUrl})`,
   );
-
-  const dispatchUrlEscaped = `${PR_URL}?a=1&amp;b=&quot;2&quot;/files#${buildDiffAnchor('pkg/stream/dispatch<1>.go')}`;
-  const eventUrlEscaped = `${PR_URL}?a=1&amp;b=&quot;2&quot;/files#${buildDiffAnchor('pkg/stream/event.go')}`;
-
-  const expected = [
-    [
-      `struct <a href="${dispatchUrlEscaped}">Dispatcher</a> (<a href="${dispatchUrlEscaped}">dispatch&lt;1&gt;.go</a>)`,
-      '  + Events &lt;-chan Event',
-      '  - items map[string]*Item',
-      '  + Send(ch chan&lt;- Event) error',
-      '  - reset()',
-      `  *-- <a href="${eventUrlEscaped}">Event</a>`,
-      '  *-- Item',
-      `  ..&gt; <a href="${eventUrlEscaped}">Event</a> (Send, Emit&lt;raw&gt;)`,
-      '  ..&gt; Item (Lookup)',
-    ].join('\n'),
-    [
-      `struct <a href="${eventUrlEscaped}">Event</a> (<a href="${eventUrlEscaped}">event.go</a>)`,
-      '  + Kind string',
-    ].join('\n'),
-    [
-      'struct Item (item.go [影響])',
-      '  + ID int',
-    ].join('\n'),
-  ].join('\n\n');
-
-  assert.equal(renderStructDiagramHtml(pkg, changedFileMap), expected);
-  assert.equal(renderStructDiagramHtml({ structs: [] }, changedFileMap), '');
+  assert.equal(
+    renderDiffLinksLine([{ label: 'impact.go', path: 'pkg/app/impact.go', inDiff: false }], changedFileMap),
+    '',
+  );
+  assert.equal(renderDiffLinksLine([], changedFileMap), '');
+  assert.equal(renderDiffLinksLine(undefined, changedFileMap), '');
+  assert.equal(renderDiffLinksLine(files), '');
 });
 
-test('renderCommentBody hides Go sections when goReport is undefined, null, or has no packages with files', () => {
+test('renderCommentBody hides Go sections when goReport is undefined, null, or has no packages with depGraph', () => {
   const baseArgs = {
     stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
     treeHtml: '.\n└── README.md',
@@ -653,15 +541,19 @@ test('renderCommentBody hides Go sections when goReport is undefined, null, or h
   const withUndefined = renderCommentBody({ ...baseArgs, goReport: undefined });
   const withNull = renderCommentBody({ ...baseArgs, goReport: null });
   const withEmptyPackages = renderCommentBody({ ...baseArgs, goReport: { packages: [] } });
-  const withEmptyFilesPkg = renderCommentBody({
+  const withEmptyDepGraphPkg = renderCommentBody({
     ...baseArgs,
-    goReport: { packages: [{ dir: 'pkg/empty', files: [], edges: [], cycles: [], structs: [] }] },
+    goReport: {
+      packages: [
+        { dir: 'pkg/empty', depGraph: '   ', classDiagram: '', files: [], structFiles: [], cycles: [] },
+      ],
+    },
   });
 
   assert.equal(withUndefined, withoutReport);
   assert.equal(withNull, withoutReport);
   assert.equal(withEmptyPackages, withoutReport);
-  assert.equal(withEmptyFilesPkg, withoutReport);
+  assert.equal(withEmptyDepGraphPkg, withoutReport);
   assert.equal(withoutReport.includes('## ファイル依存関係'), false);
   assert.equal(withoutReport.includes('## 型の図'), false);
   assert.equal(renderGoDiagramSections(undefined), '');
@@ -669,11 +561,29 @@ test('renderCommentBody hides Go sections when goReport is undefined, null, or h
   assert.equal(renderGoDiagramSections({ packages: [] }), '');
 });
 
-test('renderCommentBody and renderGoDiagramSections render a single Go package with clickable pre/code blocks, scope note, cycle links, and struct legend', () => {
+test('renderCommentBody and renderGoDiagramSections render a single Go package with Mermaid blocks, diff link rows, scope note, and cycle links', () => {
   const goReport = {
     packages: [
       {
         dir: 'plugins/d-tool-set/tools/transcribe',
+        depGraph: [
+          'graph LR',
+          '    f0["cache.go"]',
+          '    f1["pipeline.go [影響]"]',
+          '    f0 -->|"Pipeline"| f1',
+          '    f1 -->|"Load"| f0',
+        ].join('\n'),
+        classDiagram: [
+          'classDiagram',
+          '    class Cache {',
+          '        -string dir',
+          '        +Load(key string) error',
+          '    }',
+          '    class Pipeline {',
+          '        +Run() error',
+          '    }',
+          '    Pipeline ..> Cache : Run',
+        ].join('\n'),
         files: [
           { label: 'cache.go', path: 'plugins/d-tool-set/tools/transcribe/cache.go', inDiff: true },
           {
@@ -682,31 +592,15 @@ test('renderCommentBody and renderGoDiagramSections render a single Go package w
             inDiff: false,
           },
         ],
-        edges: [
-          { from: 'cache.go', to: 'pipeline.go', symbols: ['Pipeline'] },
-          { from: 'pipeline.go', to: 'cache.go', symbols: ['Load'] },
-        ],
-        cycles: [['cache.go', 'pipeline.go']],
-        structs: [
+        structFiles: [
+          { label: 'cache.go', path: 'plugins/d-tool-set/tools/transcribe/cache.go', inDiff: true },
           {
-            name: 'Cache',
-            file: 'cache.go',
-            path: 'plugins/d-tool-set/tools/transcribe/cache.go',
-            inDiff: true,
-            fields: [{ exported: false, name: 'dir', type: 'string' }],
-            methods: [{ exported: true, name: 'Load', params: 'key string', returns: 'error' }],
-          },
-          {
-            name: 'Pipeline',
-            file: 'pipeline.go',
+            label: 'pipeline.go',
             path: 'plugins/d-tool-set/tools/transcribe/pipeline.go',
             inDiff: false,
-            fields: [],
-            methods: [{ exported: true, name: 'Run', params: '', returns: 'error' }],
           },
         ],
-        compositions: [],
-        dependencies: [{ from: 'Pipeline', to: 'Cache', labels: ['Run'] }],
+        cycles: [['cache.go', 'pipeline.go']],
       },
     ],
   };
@@ -724,46 +618,59 @@ test('renderCommentBody and renderGoDiagramSections render a single Go package w
     '',
     GO_DIAGRAM_SCOPE_NOTE,
     '',
-    `<pre><code><a href="${cacheUrl}">cache.go</a>`,
-    '└──▶ pipeline.go [影響] (Pipeline)',
-    'pipeline.go [影響]',
-    `└──▶ <a href="${cacheUrl}">cache.go</a> (Load)`,
-    '</code></pre>',
+    '```mermaid',
+    'graph LR',
+    '    f0["cache.go"]',
+    '    f1["pipeline.go [影響]"]',
+    '    f0 -->|"Pipeline"| f1',
+    '    f1 -->|"Load"| f0',
+    '```',
+    '',
+    `差分へのリンク: [\`cache.go\`](${cacheUrl})`,
     '',
     `循環依存を検出: [\`cache.go\`](${cacheUrl}) ⇄ \`pipeline.go\``,
     '',
     '## 型の図',
     '',
-    `<pre><code>struct <a href="${cacheUrl}">Cache</a> (<a href="${cacheUrl}">cache.go</a>)`,
-    '  - dir string',
-    '  + Load(key string) error',
+    '```mermaid',
+    'classDiagram',
+    '    class Cache {',
+    '        -string dir',
+    '        +Load(key string) error',
+    '    }',
+    '    class Pipeline {',
+    '        +Run() error',
+    '    }',
+    '    Pipeline ..> Cache : Run',
+    '```',
     '',
-    'struct Pipeline (pipeline.go [影響])',
-    '  + Run() error',
-    `  ..&gt; <a href="${cacheUrl}">Cache</a> (Run)`,
-    '</code></pre>',
-    '',
-    '関係: *-- フィールド保持 / ..> メソッド・関数参照',
+    `差分へのリンク: [\`cache.go\`](${cacheUrl})`,
   ].join('\n');
 
   const renderedSections = renderGoDiagramSections(goReport, changedFileMap);
   assert.equal(renderedSections, expectedSections);
-  assert.equal(renderedSections.includes('```mermaid'), false);
+  assert.equal(renderedSections.includes('<pre><code>'), false);
+  assert.equal(renderedSections.split('```mermaid').length - 1, 2);
   assert.equal(renderedSections.split(GO_DIAGRAM_SCOPE_NOTE).length - 1, 1);
 
+  const treeHtml = [
+    '.',
+    `└── <a href="${cacheUrl}">cache.go ◀ [M]</a>`,
+  ].join('\n');
   const baseBody = renderCommentBody({
     stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
-    treeHtml: '.\n└── README.md',
+    treeHtml,
   });
   const extendedBody = renderCommentBody({
     stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
-    treeHtml: '.\n└── README.md',
+    treeHtml,
     goReport,
     changedFileMap,
   });
 
   assert.equal(extendedBody, `${baseBody}\n\n${expectedSections}`);
   assert.equal(extendedBody.startsWith(`${COMMENT_MARKER}\n`), true);
+  assert.equal(extendedBody.includes(`<pre><code>${treeHtml}`), true);
   assert.deepEqual(
     findExistingComment([
       { id: 42, body: extendedBody, user: { login: 'github-actions[bot]' } },
@@ -772,29 +679,32 @@ test('renderCommentBody and renderGoDiagramSections render a single Go package w
   );
 });
 
-test('renderGoDiagramSections handles single package with multiple cycles, no cycles, and no structs or relations', () => {
+test('renderGoDiagramSections handles multiple cycles, no structs, and impact-only structs without emitting an empty link line', () => {
   const multiCycleReport = {
     packages: [
       {
         dir: 'tools/sample',
+        depGraph: [
+          'graph LR',
+          '    f0["a.go"]',
+          '    f1["b.go [影響]"]',
+          '    f2["c.go [影響]"]',
+          '    f0 -->|"B"| f1',
+          '    f1 -->|"A"| f0',
+          '    f1 -->|"C"| f2',
+          '    f2 -->|"A"| f0',
+        ].join('\n'),
+        classDiagram: '',
         files: [
           { label: 'a.go', path: 'tools/sample/a.go', inDiff: true },
           { label: 'b.go', path: 'tools/sample/b.go', inDiff: false },
           { label: 'c.go', path: 'tools/sample/c.go', inDiff: false },
         ],
-        edges: [
-          { from: 'a.go', to: 'b.go', symbols: ['B'] },
-          { from: 'b.go', to: 'a.go', symbols: ['A'] },
-          { from: 'b.go', to: 'c.go', symbols: ['C'] },
-          { from: 'c.go', to: 'a.go', symbols: ['A'] },
-        ],
+        structFiles: [],
         cycles: [
           ['a.go', 'b.go'],
           ['a.go', 'b.go', 'c.go'],
         ],
-        structs: [],
-        compositions: [],
-        dependencies: [],
       },
     ],
   };
@@ -812,14 +722,18 @@ test('renderGoDiagramSections handles single package with multiple cycles, no cy
     '',
     GO_DIAGRAM_SCOPE_NOTE,
     '',
-    `<pre><code><a href="${aUrl}">a.go</a>`,
-    '└──▶ b.go [影響] (B)',
-    'b.go [影響]',
-    `├──▶ <a href="${aUrl}">a.go</a> (A)`,
-    '└──▶ c.go [影響] (C)',
-    'c.go [影響]',
-    `└──▶ <a href="${aUrl}">a.go</a> (A)`,
-    '</code></pre>',
+    '```mermaid',
+    'graph LR',
+    '    f0["a.go"]',
+    '    f1["b.go [影響]"]',
+    '    f2["c.go [影響]"]',
+    '    f0 -->|"B"| f1',
+    '    f1 -->|"A"| f0',
+    '    f1 -->|"C"| f2',
+    '    f2 -->|"A"| f0',
+    '```',
+    '',
+    `差分へのリンク: [\`a.go\`](${aUrl})`,
     '',
     '循環依存を検出:',
     `- [\`a.go\`](${aUrl}) ⇄ \`b.go\``,
@@ -830,34 +744,37 @@ test('renderGoDiagramSections handles single package with multiple cycles, no cy
   assert.equal(renderedMultiCycle, expectedMultiCycle);
   assert.equal(renderedMultiCycle.includes('## 型の図'), false);
 
-  const noRelationStructReport = {
+  const impactOnlyStructReport = {
     packages: [
       {
         dir: 'tools/clean',
-        files: [{ label: 'main.go', path: 'tools/clean/main.go', inDiff: true }],
-        edges: [],
-        cycles: [],
-        structs: [
-          {
-            name: 'Flags',
-            file: 'main.go',
-            path: 'tools/clean/main.go',
-            inDiff: true,
-            fields: [{ exported: true, name: 'Verbose', type: 'bool' }],
-            methods: [],
-          },
+        depGraph: [
+          'graph LR',
+          '    f0["main.go"]',
+          '    f1["types.go [影響]"]',
+          '    f0 -->|"Flags"| f1',
+        ].join('\n'),
+        classDiagram: ['classDiagram', '    class Flags {', '        +bool Verbose', '    }'].join(
+          '\n',
+        ),
+        files: [
+          { label: 'main.go', path: 'tools/clean/main.go', inDiff: true },
+          { label: 'types.go', path: 'tools/clean/types.go', inDiff: false },
         ],
-        compositions: [],
-        dependencies: [],
+        structFiles: [{ label: 'types.go', path: 'tools/clean/types.go', inDiff: false }],
+        cycles: [],
       },
     ],
   };
 
   const mainUrl = buildDiffUrl(PR_URL, 'tools/clean/main.go');
-  const cleanMap = buildChangedFileMap([{ filename: 'tools/clean/main.go', status: 'added' }], PR_URL);
-  const renderedNoRelation = renderGoDiagramSections(noRelationStructReport, cleanMap);
+  const cleanMap = buildChangedFileMap(
+    [{ filename: 'tools/clean/main.go', status: 'added' }],
+    PR_URL,
+  );
+  const renderedImpactStruct = renderGoDiagramSections(impactOnlyStructReport, cleanMap);
   assert.equal(
-    renderedNoRelation,
+    renderedImpactStruct,
     [
       '## ファイル依存関係',
       '',
@@ -865,18 +782,27 @@ test('renderGoDiagramSections handles single package with multiple cycles, no cy
       '',
       GO_DIAGRAM_SCOPE_NOTE,
       '',
-      `<pre><code><a href="${mainUrl}">main.go</a> (依存なし)`,
-      '</code></pre>',
+      '```mermaid',
+      'graph LR',
+      '    f0["main.go"]',
+      '    f1["types.go [影響]"]',
+      '    f0 -->|"Flags"| f1',
+      '```',
+      '',
+      `差分へのリンク: [\`main.go\`](${mainUrl})`,
       '',
       '## 型の図',
       '',
-      `<pre><code>struct <a href="${mainUrl}">Flags</a> (<a href="${mainUrl}">main.go</a>)`,
-      '  + Verbose bool',
-      '</code></pre>',
+      '```mermaid',
+      'classDiagram',
+      '    class Flags {',
+      '        +bool Verbose',
+      '    }',
+      '```',
     ].join('\n'),
   );
-  assert.equal(renderedNoRelation.includes('循環依存を検出'), false);
-  assert.equal(renderedNoRelation.includes('関係:'), false);
+  assert.equal(renderedImpactStruct.split('差分へのリンク:').length - 1, 1);
+  assert.equal(renderedImpactStruct.includes('循環依存を検出'), false);
 });
 
 test('renderGoDiagramSections renders multiple packages with subheadings, single scope note, and omits packages or section without structs', () => {
@@ -884,47 +810,44 @@ test('renderGoDiagramSections renders multiple packages with subheadings, single
     packages: [
       {
         dir: 'cmd/app',
+        depGraph: [
+          'graph LR',
+          '    f0["config.go [影響]"]',
+          '    f1["main.go"]',
+          '    f1 -->|"LoadConfig"| f0',
+        ].join('\n'),
+        classDiagram: '',
         files: [
-          { label: 'main.go', path: 'cmd/app/main.go', inDiff: true },
           { label: 'config.go', path: 'cmd/app/config.go', inDiff: false },
+          { label: 'main.go', path: 'cmd/app/main.go', inDiff: true },
         ],
-        edges: [{ from: 'main.go', to: 'config.go', symbols: ['LoadConfig'] }],
+        structFiles: [],
         cycles: [],
-        structs: [],
-        compositions: [],
-        dependencies: [],
       },
       {
         dir: 'internal/core',
+        depGraph: [
+          'graph LR',
+          '    f0["a.go"]',
+          '    f1["b.go [影響]"]',
+          '    f0 -->|"B"| f1',
+          '    f1 -->|"A"| f0',
+        ].join('\n'),
+        classDiagram: [
+          'classDiagram',
+          '    class Engine',
+          '    class Store',
+          '    Engine *-- Store',
+        ].join('\n'),
         files: [
           { label: 'a.go', path: 'internal/core/a.go', inDiff: true },
           { label: 'b.go', path: 'internal/core/b.go', inDiff: false },
         ],
-        edges: [
-          { from: 'a.go', to: 'b.go', symbols: ['B'] },
-          { from: 'b.go', to: 'a.go', symbols: ['A'] },
+        structFiles: [
+          { label: 'a.go', path: 'internal/core/a.go', inDiff: true },
+          { label: 'b.go', path: 'internal/core/b.go', inDiff: false },
         ],
         cycles: [['a.go', 'b.go']],
-        structs: [
-          {
-            name: 'Engine',
-            file: 'a.go',
-            path: 'internal/core/a.go',
-            inDiff: true,
-            fields: [],
-            methods: [],
-          },
-          {
-            name: 'Store',
-            file: 'b.go',
-            path: 'internal/core/b.go',
-            inDiff: false,
-            fields: [],
-            methods: [],
-          },
-        ],
-        compositions: [{ from: 'Engine', to: 'Store' }],
-        dependencies: [],
       },
     ],
   };
@@ -946,17 +869,26 @@ test('renderGoDiagramSections renders multiple packages with subheadings, single
     '',
     '### `cmd/app`',
     '',
-    `<pre><code><a href="${mainUrl}">main.go</a>`,
-    '└──▶ config.go [影響] (LoadConfig)',
-    '</code></pre>',
+    '```mermaid',
+    'graph LR',
+    '    f0["config.go [影響]"]',
+    '    f1["main.go"]',
+    '    f1 -->|"LoadConfig"| f0',
+    '```',
+    '',
+    `差分へのリンク: [\`main.go\`](${mainUrl})`,
     '',
     '### `internal/core`',
     '',
-    `<pre><code><a href="${aUrl}">a.go</a>`,
-    '└──▶ b.go [影響] (B)',
-    'b.go [影響]',
-    `└──▶ <a href="${aUrl}">a.go</a> (A)`,
-    '</code></pre>',
+    '```mermaid',
+    'graph LR',
+    '    f0["a.go"]',
+    '    f1["b.go [影響]"]',
+    '    f0 -->|"B"| f1',
+    '    f1 -->|"A"| f0',
+    '```',
+    '',
+    `差分へのリンク: [\`a.go\`](${aUrl})`,
     '',
     `循環依存を検出: [\`a.go\`](${aUrl}) ⇄ \`b.go\``,
     '',
@@ -964,39 +896,38 @@ test('renderGoDiagramSections renders multiple packages with subheadings, single
     '',
     '### `internal/core`',
     '',
-    `<pre><code>struct <a href="${aUrl}">Engine</a> (<a href="${aUrl}">a.go</a>)`,
-    '  *-- Store',
+    '```mermaid',
+    'classDiagram',
+    '    class Engine',
+    '    class Store',
+    '    Engine *-- Store',
+    '```',
     '',
-    'struct Store (b.go [影響])',
-    '</code></pre>',
-    '',
-    '関係: *-- フィールド保持 / ..> メソッド・関数参照',
+    `差分へのリンク: [\`a.go\`](${aUrl})`,
   ].join('\n');
 
   const renderedMixed = renderGoDiagramSections(mixedStructsReport, changedFileMap);
   assert.equal(renderedMixed, expectedMixed);
   assert.equal(renderedMixed.split(GO_DIAGRAM_SCOPE_NOTE).length - 1, 1);
-  assert.equal(renderedMixed.includes('```mermaid'), false);
+  assert.equal(renderedMixed.includes('<pre><code>'), false);
 
   const noStructsReport = {
     packages: [
       {
         dir: 'pkg/alpha',
+        depGraph: 'graph LR\n    f0["a.go"]',
+        classDiagram: '',
         files: [{ label: 'a.go', path: 'pkg/alpha/a.go', inDiff: true }],
-        edges: [],
+        structFiles: [],
         cycles: [],
-        structs: [],
-        compositions: [],
-        dependencies: [],
       },
       {
         dir: 'pkg/beta',
+        depGraph: 'graph LR\n    f0["b.go"]',
+        classDiagram: '',
         files: [{ label: 'b.go', path: 'pkg/beta/b.go', inDiff: true }],
-        edges: [],
+        structFiles: [],
         cycles: [],
-        structs: [],
-        compositions: [],
-        dependencies: [],
       },
     ],
   };
@@ -1021,7 +952,7 @@ test('collectGoDiagrams returns empty packages without invoking go when no non-t
   );
 });
 
-test('collectGoDiagrams + renderGoDiagramSections integration scopes to 1-hop impact and renders exact SHA-256 diff links', () => {
+test('collectGoDiagrams + renderGoDiagramSections integration renders Mermaid blocks, 1-hop scoping, exact SHA-256 diff link rows, and balanced generics', () => {
   const transcribeMain = 'plugins/d-tool-set/tools/transcribe/main.go';
   const transcribeReport = collectGoDiagrams(REPO_ROOT, [transcribeMain]);
 
@@ -1036,21 +967,26 @@ test('collectGoDiagrams + renderGoDiagramSections integration scopes to 1-hop im
     [{ filename: transcribeMain, status: 'modified' }],
     PR_URL,
   );
-  const transcribeHtml = renderGoDiagramSections(transcribeReport, transcribeMap);
+  const transcribeMd = renderGoDiagramSections(transcribeReport, transcribeMap);
   const transcribeMainUrl = buildDiffUrl(PR_URL, transcribeMain);
 
-  assert.equal(transcribeHtml.includes('```mermaid'), false);
-  assert.equal(transcribeHtml.includes(GO_DIAGRAM_SCOPE_NOTE), true);
-  assert.equal(transcribeHtml.includes(`<a href="${transcribeMainUrl}">main.go</a>`), true);
-  assert.equal(transcribeHtml.includes('pipeline.go [影響]'), true);
-  assert.equal(transcribeHtml.includes('timecode.go [影響]'), true);
-  assert.equal(transcribeHtml.includes('cache.go'), false);
-  assert.equal(transcribeHtml.includes('pipeline.go</a>'), false);
-  assert.equal(transcribeHtml.includes('struct Config (pipeline.go [影響])'), true);
+  assert.equal(transcribeMd.includes('<pre><code>'), false);
+  assert.equal(transcribeMd.includes('```mermaid\ngraph LR'), true);
+  assert.equal(transcribeMd.includes('```mermaid\nclassDiagram'), true);
+  assert.equal(transcribeMd.includes(GO_DIAGRAM_SCOPE_NOTE), true);
+  assert.equal(transcribeMd.includes(`差分へのリンク: [\`main.go\`](${transcribeMainUrl})`), true);
+  assert.equal(transcribeMd.includes('pipeline.go [影響]'), true);
+  assert.equal(transcribeMd.includes('timecode.go [影響]'), true);
+  assert.equal(transcribeMd.includes('cache.go'), false);
+  assert.equal(transcribeMd.includes('[`pipeline.go`]'), false);
+  assert.equal(transcribeMd.includes('[`timecode.go`]'), false);
+  assert.equal(transcribeMd.includes('class Config {'), true);
+  assert.equal(transcribeMd.includes('~~'), false);
 
   const goDiagramsFiles = [
     '.github/scripts/go-diagrams/main.go',
     '.github/scripts/go-diagrams/analyze.go',
+    '.github/scripts/go-diagrams/render.go',
     '.github/scripts/go-diagrams/scope.go',
   ];
   const goDiagramsReport = collectGoDiagrams(REPO_ROOT, goDiagramsFiles);
@@ -1062,25 +998,28 @@ test('collectGoDiagrams + renderGoDiagramSections integration scopes to 1-hop im
     goDiagramsFiles.map((filename) => ({ filename, status: 'modified' })),
     PR_URL,
   );
-  const goDiagramsHtml = renderGoDiagramSections(goDiagramsReport, goDiagramsMap);
+  const goDiagramsMd = renderGoDiagramSections(goDiagramsReport, goDiagramsMap);
 
-  assert.equal(goDiagramsHtml.includes('```mermaid'), false);
-  assert.equal(goDiagramsHtml.includes('transcribe'), false);
-  for (const filePath of goDiagramsFiles) {
-    const label = filePath.split('/').at(-1);
-    const url = buildDiffUrl(PR_URL, filePath);
-    assert.equal(goDiagramsHtml.includes(`<a href="${url}">${label}</a>`), true);
-  }
+  assert.equal(goDiagramsMd.includes('<pre><code>'), false);
+  assert.equal(goDiagramsMd.includes('```mermaid\ngraph LR'), true);
+  assert.equal(goDiagramsMd.includes('```mermaid\nclassDiagram'), true);
+  assert.equal(goDiagramsMd.includes('transcribe'), false);
+  assert.equal(goDiagramsMd.includes('~~'), false);
+
   const analyzeUrl = buildDiffUrl(PR_URL, '.github/scripts/go-diagrams/analyze.go');
+  const mainUrl = buildDiffUrl(PR_URL, '.github/scripts/go-diagrams/main.go');
+  const renderUrl = buildDiffUrl(PR_URL, '.github/scripts/go-diagrams/render.go');
+  const scopeUrl = buildDiffUrl(PR_URL, '.github/scripts/go-diagrams/scope.go');
+
   assert.equal(
-    goDiagramsHtml.includes(
-      `struct <a href="${analyzeUrl}">RepoReport</a> (<a href="${analyzeUrl}">analyze.go</a>)`,
+    goDiagramsMd.includes(
+      `差分へのリンク: [\`analyze.go\`](${analyzeUrl}) / [\`main.go\`](${mainUrl}) / [\`render.go\`](${renderUrl}) / [\`scope.go\`](${scopeUrl})`,
     ),
     true,
   );
-  assert.equal(
-    goDiagramsHtml.includes(`  *-- <a href="${analyzeUrl}">PackageReport</a>`),
-    true,
-  );
-  assert.equal(goDiagramsHtml.includes('... (+'), true);
+  assert.equal(goDiagramsMd.includes(`差分へのリンク: [\`analyze.go\`](${analyzeUrl})`), true);
+  assert.equal(goDiagramsMd.includes('class RepoReport {'), true);
+  assert.equal(goDiagramsMd.includes('RepoReport *-- PackageReport'), true);
+  assert.equal(goDiagramsMd.includes('map~edgeKey, map[string]struct~ edgeSyms'), true);
+  assert.equal(goDiagramsMd.includes('... (+'), true);
 });
