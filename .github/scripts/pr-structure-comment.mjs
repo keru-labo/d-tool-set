@@ -8,6 +8,13 @@ const GO_DIAGRAMS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'go-diagra
 
 export const COMMENT_MARKER = '<!-- pr-structure-diagram -->';
 
+export const GO_DIAGRAM_SCOPE_NOTE =
+  '範囲: 差分ファイルと、差分ファイルが参照する依存先・差分ファイルを参照する依存元（各1ホップ）のみ表示します（差分ファイル名は Files changed へリンク、`[影響]` は差分外）。';
+
+export const MAX_EDGE_SYMBOLS = 5;
+
+const STRUCT_RELATION_LEGEND = '関係: *-- フィールド保持 / ..> メソッド・関数参照';
+
 export const CHANGE_MARKER_BY_STATUS = Object.freeze({
   added: '◀ [A]',
   modified: '◀ [M]',
@@ -284,84 +291,267 @@ export function renderStackDiagram(openPrs, currentPrNumber, defaultBranch = 'ma
   return blocks.join('\n\n');
 }
 
-export function formatCycle(cycle) {
+export function formatEdgeSymbols(symbols) {
+  if (!Array.isArray(symbols) || symbols.length === 0) {
+    return '';
+  }
+  if (symbols.length <= MAX_EDGE_SYMBOLS) {
+    return symbols.join(', ');
+  }
+  const visibleCount = MAX_EDGE_SYMBOLS - 1;
+  return `${symbols.slice(0, visibleCount).join(', ')}, ... (+${symbols.length - visibleCount})`;
+}
+
+function formatFileNodeHtml(file, changedFileMap) {
+  if (!file.inDiff) {
+    return `${escapeHtml(file.label)} [影響]`;
+  }
+  const change = changedFileMap?.get(file.path);
+  if (change) {
+    return `<a href="${escapeHtml(change.url)}">${escapeHtml(file.label)}</a>`;
+  }
+  return escapeHtml(file.label);
+}
+
+function formatCycleFile(label, fileByLabel, changedFileMap) {
+  if (fileByLabel && changedFileMap) {
+    const file = fileByLabel.get(label);
+    if (file?.inDiff) {
+      const change = changedFileMap.get(file.path);
+      if (change) {
+        return `[\`${label}\`](${change.url})`;
+      }
+    }
+  }
+  return `\`${label}\``;
+}
+
+export function formatCycle(cycle, fileByLabel = null, changedFileMap = null) {
   if (!Array.isArray(cycle) || cycle.length === 0) {
     return '';
   }
   if (cycle.length === 2) {
-    return `\`${cycle[0]}\` ⇄ \`${cycle[1]}\``;
+    return `${formatCycleFile(cycle[0], fileByLabel, changedFileMap)} ⇄ ${formatCycleFile(cycle[1], fileByLabel, changedFileMap)}`;
   }
-  return [...cycle, cycle[0]].map((file) => `\`${file}\``).join(' → ');
+  return [...cycle, cycle[0]]
+    .map((file) => formatCycleFile(file, fileByLabel, changedFileMap))
+    .join(' → ');
 }
 
-function renderMermaidBlock(diagram) {
-  return ['```mermaid', diagram.trim(), '```'].join('\n');
+function renderPreCodeBlock(html) {
+  return `<pre><code>${html}\n</code></pre>`;
 }
 
-function renderCycleBlock(cycles) {
+function renderCycleBlock(cycles, fileByLabel = null, changedFileMap = null) {
   if (!Array.isArray(cycles) || cycles.length === 0) {
     return '';
   }
   if (cycles.length === 1) {
-    return `循環依存を検出: ${formatCycle(cycles[0])}`;
+    return `循環依存を検出: ${formatCycle(cycles[0], fileByLabel, changedFileMap)}`;
   }
-  return ['循環依存を検出:', ...cycles.map((cycle) => `- ${formatCycle(cycle)}`)].join('\n');
+  return [
+    '循環依存を検出:',
+    ...cycles.map((cycle) => `- ${formatCycle(cycle, fileByLabel, changedFileMap)}`),
+  ].join('\n');
 }
 
-export function renderGoDiagramSections(goReport) {
-  if (!goReport || !Array.isArray(goReport.packages) || goReport.packages.length === 0) {
+export function renderDepGraphHtml(pkg, changedFileMap = new Map()) {
+  const files = Array.isArray(pkg?.files) ? pkg.files : [];
+  const edges = Array.isArray(pkg?.edges) ? pkg.edges : [];
+  const fileByLabel = new Map(files.map((file) => [file.label, file]));
+
+  const edgesByFrom = new Map();
+  const connectedLabels = new Set();
+  for (const edge of edges) {
+    connectedLabels.add(edge.from);
+    connectedLabels.add(edge.to);
+    const list = edgesByFrom.get(edge.from);
+    if (list) {
+      list.push(edge);
+    } else {
+      edgesByFrom.set(edge.from, [edge]);
+    }
+  }
+
+  const lines = [];
+  for (const file of files) {
+    const outgoing = edgesByFrom.get(file.label) ?? [];
+    const sourceHtml = formatFileNodeHtml(file, changedFileMap);
+    if (outgoing.length > 0) {
+      lines.push(sourceHtml);
+      for (let i = 0; i < outgoing.length; i += 1) {
+        const edge = outgoing[i];
+        const connector = i === outgoing.length - 1 ? '└──▶ ' : '├──▶ ';
+        const targetFile = fileByLabel.get(edge.to);
+        const targetHtml = targetFile
+          ? formatFileNodeHtml(targetFile, changedFileMap)
+          : escapeHtml(edge.to);
+        const symbolsText = formatEdgeSymbols(edge.symbols);
+        const suffix = symbolsText ? ` (${escapeHtml(symbolsText)})` : '';
+        lines.push(`${connector}${targetHtml}${suffix}`);
+      }
+    } else if (!connectedLabels.has(file.label)) {
+      lines.push(`${sourceHtml} (依存なし)`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function renderStructDiagramHtml(pkg, changedFileMap = new Map()) {
+  const structs = Array.isArray(pkg?.structs) ? pkg.structs : [];
+  if (structs.length === 0) {
     return '';
   }
 
-  const { packages } = goReport;
+  const structByName = new Map(structs.map((st) => [st.name, st]));
+  const compositionsByFrom = new Map();
+  for (const rel of pkg?.compositions ?? []) {
+    const list = compositionsByFrom.get(rel.from);
+    if (list) {
+      list.push(rel);
+    } else {
+      compositionsByFrom.set(rel.from, [rel]);
+    }
+  }
+  const dependenciesByFrom = new Map();
+  for (const dep of pkg?.dependencies ?? []) {
+    const list = dependenciesByFrom.get(dep.from);
+    if (list) {
+      list.push(dep);
+    } else {
+      dependenciesByFrom.set(dep.from, [dep]);
+    }
+  }
+
+  function formatTypeNameHtml(name) {
+    const st = structByName.get(name);
+    if (st?.inDiff) {
+      const change = changedFileMap?.get(st.path);
+      if (change) {
+        return `<a href="${escapeHtml(change.url)}">${escapeHtml(name)}</a>`;
+      }
+    }
+    return escapeHtml(name);
+  }
+
+  const blocks = [];
+  for (const st of structs) {
+    const typeHtml = formatTypeNameHtml(st.name);
+    const fileHtml = formatFileNodeHtml(
+      { label: st.file, path: st.path, inDiff: st.inDiff },
+      changedFileMap,
+    );
+    const lines = [`struct ${typeHtml} (${fileHtml})`];
+
+    for (const f of st.fields ?? []) {
+      lines.push(`  ${f.exported ? '+' : '-'} ${escapeHtml(f.name)} ${escapeHtml(f.type)}`);
+    }
+
+    for (const m of st.methods ?? []) {
+      const returnsSuffix = m.returns ? ` ${escapeHtml(m.returns)}` : '';
+      lines.push(
+        `  ${m.exported ? '+' : '-'} ${escapeHtml(m.name)}(${escapeHtml(m.params)})${returnsSuffix}`,
+      );
+    }
+
+    for (const rel of compositionsByFrom.get(st.name) ?? []) {
+      lines.push(`  *-- ${formatTypeNameHtml(rel.to)}`);
+    }
+
+    for (const dep of dependenciesByFrom.get(st.name) ?? []) {
+      const labelsText = Array.isArray(dep.labels) ? dep.labels.join(', ') : '';
+      const labelsSuffix = labelsText ? ` (${escapeHtml(labelsText)})` : '';
+      lines.push(`  ..&gt; ${formatTypeNameHtml(dep.to)}${labelsSuffix}`);
+    }
+
+    blocks.push(lines.join('\n'));
+  }
+
+  return blocks.join('\n\n');
+}
+
+function hasStructRelations(pkg) {
+  return (
+    (Array.isArray(pkg?.compositions) && pkg.compositions.length > 0) ||
+    (Array.isArray(pkg?.dependencies) && pkg.dependencies.length > 0)
+  );
+}
+
+export function renderGoDiagramSections(goReport, changedFileMap = new Map()) {
+  if (!goReport || !Array.isArray(goReport.packages)) {
+    return '';
+  }
+
+  const packages = goReport.packages.filter(
+    (pkg) => Array.isArray(pkg?.files) && pkg.files.length > 0,
+  );
+  if (packages.length === 0) {
+    return '';
+  }
+
   const sections = [];
 
   if (packages.length === 1) {
     const [pkg] = packages;
+    const fileByLabel = new Map(pkg.files.map((file) => [file.label, file]));
     const depBlocks = [
       '## ファイル依存関係',
       `対象: \`${pkg.dir}\``,
-      renderMermaidBlock(pkg.depGraph ?? ''),
+      GO_DIAGRAM_SCOPE_NOTE,
+      renderPreCodeBlock(renderDepGraphHtml(pkg, changedFileMap)),
     ];
-    const cycleBlock = renderCycleBlock(pkg.cycles);
+    const cycleBlock = renderCycleBlock(pkg.cycles, fileByLabel, changedFileMap);
     if (cycleBlock) {
       depBlocks.push(cycleBlock);
     }
     sections.push(depBlocks.join('\n\n'));
 
-    const classDiagram = typeof pkg.classDiagram === 'string' ? pkg.classDiagram.trim() : '';
-    if (classDiagram) {
-      sections.push(['## 型の図', renderMermaidBlock(classDiagram)].join('\n\n'));
+    const structHtml = renderStructDiagramHtml(pkg, changedFileMap);
+    if (structHtml) {
+      const structBlocks = ['## 型の図', renderPreCodeBlock(structHtml)];
+      if (hasStructRelations(pkg)) {
+        structBlocks.push(STRUCT_RELATION_LEGEND);
+      }
+      sections.push(structBlocks.join('\n\n'));
     }
 
     return sections.join('\n\n');
   }
 
-  const depBlocks = ['## ファイル依存関係'];
+  const depBlocks = ['## ファイル依存関係', GO_DIAGRAM_SCOPE_NOTE];
   for (const pkg of packages) {
-    depBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.depGraph ?? ''));
-    const cycleBlock = renderCycleBlock(pkg.cycles);
+    const fileByLabel = new Map(pkg.files.map((file) => [file.label, file]));
+    depBlocks.push(`### \`${pkg.dir}\``, renderPreCodeBlock(renderDepGraphHtml(pkg, changedFileMap)));
+    const cycleBlock = renderCycleBlock(pkg.cycles, fileByLabel, changedFileMap);
     if (cycleBlock) {
       depBlocks.push(cycleBlock);
     }
   }
   sections.push(depBlocks.join('\n\n'));
 
-  const packagesWithClasses = packages.filter(
-    (pkg) => typeof pkg.classDiagram === 'string' && pkg.classDiagram.trim().length > 0,
-  );
-  if (packagesWithClasses.length > 0) {
-    const classBlocks = ['## 型の図'];
-    for (const pkg of packagesWithClasses) {
-      classBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.classDiagram));
+  const renderedStructPackages = [];
+  for (const pkg of packages) {
+    const structHtml = renderStructDiagramHtml(pkg, changedFileMap);
+    if (structHtml) {
+      renderedStructPackages.push({ pkg, structHtml });
     }
-    sections.push(classBlocks.join('\n\n'));
+  }
+  if (renderedStructPackages.length > 0) {
+    const structBlocks = ['## 型の図'];
+    for (const { pkg, structHtml } of renderedStructPackages) {
+      structBlocks.push(`### \`${pkg.dir}\``, renderPreCodeBlock(structHtml));
+    }
+    if (renderedStructPackages.some(({ pkg }) => hasStructRelations(pkg))) {
+      structBlocks.push(STRUCT_RELATION_LEGEND);
+    }
+    sections.push(structBlocks.join('\n\n'));
   }
 
   return sections.join('\n\n');
 }
 
-export function renderCommentBody({ treeHtml, stackText, goReport }) {
+export function renderCommentBody({ treeHtml, stackText, goReport, changedFileMap = new Map() }) {
   const base = [
     COMMENT_MARKER,
     '',
@@ -379,7 +569,7 @@ export function renderCommentBody({ treeHtml, stackText, goReport }) {
     '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー / [D] 削除',
   ].join('\n');
 
-  const goSections = renderGoDiagramSections(goReport);
+  const goSections = renderGoDiagramSections(goReport, changedFileMap);
   return goSections ? `${base}\n\n${goSections}` : base;
 }
 
@@ -440,9 +630,18 @@ function readTrackedFiles() {
   return stdout.split('\0').filter(Boolean);
 }
 
-export function collectGoDiagrams(rootDir = process.cwd()) {
-  const stdout = execFileSync('go', ['run', '.', '-root', rootDir], {
+export function collectGoDiagrams(rootDir = process.cwd(), changedPaths = []) {
+  const paths = Array.isArray(changedPaths) ? changedPaths : [];
+  const hasNonTestGo = paths.some(
+    (p) => typeof p === 'string' && p.endsWith('.go') && !p.endsWith('_test.go'),
+  );
+  if (!hasNonTestGo) {
+    return { packages: [] };
+  }
+
+  const stdout = execFileSync('go', ['run', '.', '-root', rootDir, '-changed-stdin'], {
     cwd: GO_DIAGRAMS_DIR,
+    input: JSON.stringify(paths),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -524,7 +723,6 @@ async function main() {
 
   const { currentPr, prUrl, defaultBranch } = readEventContext(eventPath, repository, serverUrl);
   const trackedFiles = readTrackedFiles();
-  const goReport = collectGoDiagrams();
 
   const [rawPrFiles, rawOpenPrs, rawComments] = await Promise.all([
     fetchPaginated(
@@ -544,12 +742,13 @@ async function main() {
   }
 
   const changedFileMap = buildChangedFileMap(rawPrFiles, prUrl);
+  const goReport = collectGoDiagrams(process.cwd(), [...changedFileMap.keys()]);
   const treeHtml = renderFileTree(
     buildFileTree([...trackedFiles, ...changedFileMap.keys()]),
     changedFileMap,
   );
   const stackText = renderStackDiagram(openPrs, currentPr.number, defaultBranch);
-  const body = renderCommentBody({ treeHtml, stackText, goReport });
+  const body = renderCommentBody({ treeHtml, stackText, goReport, changedFileMap });
 
   const existing = findExistingComment(rawComments, COMMENT_MARKER);
   if (existing && existing.body === body) {
