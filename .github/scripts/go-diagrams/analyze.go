@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"go/ast"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -141,6 +144,41 @@ func isAlwaysIgnoredDir(name string) bool {
 	}
 }
 
+func parseGoModPath(goModFile string) (string, error) {
+	f, err := os.Open(goModFile)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "module") {
+			continue
+		}
+		rest := line[len("module"):]
+		if len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
+			continue
+		}
+		mod := strings.TrimSpace(rest)
+		if len(mod) >= 2 && (mod[0] == '"' || mod[0] == '`') {
+			if unquoted, err := strconv.Unquote(mod); err == nil {
+				mod = unquoted
+			}
+		}
+		return mod, nil
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
 func findEnclosingModule(dir, root string, modPaths map[string]string) (string, string) {
 	curr := dir
 	for {
@@ -157,4 +195,45 @@ func findEnclosingModule(dir, root string, modPaths map[string]string) (string, 
 		curr = parent
 	}
 	return dir, ""
+}
+
+func prepareGroup(g *moduleGroup) ([]depEdge, error) {
+	if err := parseGroupPass1(g); err != nil {
+		return nil, err
+	}
+	resolveGroupImports(g)
+	assignStructClassNames(g)
+	return analyzeDependenciesPass2(g), nil
+}
+
+func buildPackageReport(g *moduleGroup, edges []depEdge, scope, inDiff map[string]bool) PackageReport {
+	files := make([]depFile, 0)
+	for _, pkg := range g.pkgs {
+		for _, f := range pkg.files {
+			if scope != nil && !scope[f.label] {
+				continue
+			}
+			files = append(files, depFile{
+				label:  f.label,
+				inDiff: inDiff[f.label],
+			})
+		}
+	}
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].label < files[j].label
+	})
+
+	labels := make([]string, len(files))
+	for i, f := range files {
+		labels[i] = f.label
+	}
+	cycles := detectCycles(labels, edges)
+	structs, compositions, dependencies := analyzeStructs(g, scope)
+
+	return PackageReport{
+		Dir:          g.relDir,
+		DepGraph:     renderDepGraph(files, edges, scope != nil),
+		ClassDiagram: renderClassDiagram(structs, compositions, dependencies),
+		Cycles:       cycles,
+	}
 }
