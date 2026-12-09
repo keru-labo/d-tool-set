@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,5 +132,74 @@ func TestParseConfigEnvFallbackAndPrecedence(t *testing.T) {
 	}
 	if cfg2.WhisperCLI != "/flag/whisper-cli" {
 		t.Errorf("WhisperCLI = %q, want /flag/whisper-cli", cfg2.WhisperCLI)
+	}
+}
+
+func TestParseConfigErrors(t *testing.T) {
+	dir := t.TempDir()
+	media := createDummyFile(t, dir, "audio.wav")
+	model := createDummyFile(t, dir, "model.bin")
+	subdir := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"no_args", []string{}},
+		{"missing_media", []string{"--model", model}},
+		{"extra_positional", []string{media, media, "--model", model}},
+		{"missing_model", []string{media}},
+		{"missing_model_file", []string{media, "--model", filepath.Join(dir, "nope.bin")}},
+		{"model_is_dir", []string{media, "--model", subdir}},
+		{"missing_media_file", []string{filepath.Join(dir, "nope.wav"), "--model", model}},
+		{"media_is_dir", []string{subdir, "--model", model}},
+		{"end_equals_start", []string{media, "--model", model, "--start", "10", "--end", "10"}},
+		{"end_less_than_start", []string{media, "--model", model, "--start", "10", "--end", "5"}},
+		{"end_zero_default_start", []string{media, "--model", model, "--end", "0"}},
+		{"invalid_start", []string{media, "--model", model, "--start", "-1"}},
+		{"invalid_end", []string{media, "--model", model, "--end", "00:60:00"}},
+		{"unknown_flag", []string{media, "--model", model, "--bogus"}},
+		{"missing_flag_value", []string{media, "--model"}},
+		{"empty_lang", []string{media, "--model", model, "--lang", ""}},
+		{"invalid_no_cache_bool", []string{media, "--model", model, "--no-cache=maybe"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseConfig(tc.args, nil); err == nil {
+				t.Errorf("parseConfig(%v) succeeded, want error", tc.args)
+			}
+		})
+	}
+}
+
+func TestRunHelpAndFailureLeaveStdoutEmpty(t *testing.T) {
+	for _, helpFlag := range []string{"-h", "--help"} {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{helpFlag}, nil, &stdout, &stderr)
+		if code != 0 {
+			t.Errorf("%s exit code = %d, want 0", helpFlag, code)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("%s wrote to stdout: %q", helpFlag, stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "Usage:") {
+			t.Errorf("%s stderr missing usage: %q", helpFlag, stderr.String())
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--unknown"}, nil, &stdout, &stderr)
+	if code == 0 {
+		t.Errorf("invalid flag exit code = 0, want non-zero")
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("failure wrote to stdout: %q", stdout.String())
+	}
+	if stderr.Len() == 0 {
+		t.Errorf("failure wrote nothing to stderr")
 	}
 }
