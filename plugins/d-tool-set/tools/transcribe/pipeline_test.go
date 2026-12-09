@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -178,5 +180,76 @@ func TestWithLibraryPath(t *testing.T) {
 	env2 := withLibraryPath([]string{"LD_LIBRARY_PATH=/usr/local/lib"}, "/opt/whisper/bin", "/usr/local/lib")
 	if env2[0] != "LD_LIBRARY_PATH=/usr/local/lib:/opt/whisper/bin" {
 		t.Errorf("LD_LIBRARY_PATH = %q, want deduped append", env2[0])
+	}
+}
+
+func writeFakeWhisperScript(t *testing.T, dir, countFile string, exitCode int) string {
+	t.Helper()
+	var countBlock string
+	if countFile != "" {
+		countBlock = fmt.Sprintf(`count_file=%q
+count=0
+if [ -f "$count_file" ]; then
+  count=$(cat "$count_file")
+fi
+count=$((count + 1))
+printf '%%s' "$count" > "$count_file"
+`, countFile)
+	}
+	scriptPath := filepath.Join(dir, "fake-whisper-cli")
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+%s
+echo "noisy whisper stdout must never leak"
+echo "noisy whisper stderr" >&2
+
+out_prefix=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -of)
+      shift
+      out_prefix="$1"
+      ;;
+  esac
+  shift
+done
+
+if [ %d -ne 0 ]; then
+  echo "simulated whisper failure" >&2
+  exit %d
+fi
+
+cat > "${out_prefix}.json" <<'EOF'
+{"transcription":[{"offsets":{"from":0,"to":380},"text":" 言いた"},{"offsets":{"from":380,"to":1200},"text":"かった"}]}
+EOF
+`, countBlock, exitCode, exitCode)
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake whisper script: %v", err)
+	}
+	return scriptPath
+}
+
+func readCount(t *testing.T, countFile string) int {
+	t.Helper()
+	data, err := os.ReadFile(countFile)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatalf("parse count %q: %v", string(data), err)
+	}
+	return n
+}
+
+func assertFFmpegArgs(t *testing.T, argsLog string, wantPrefix []string) {
+	t.Helper()
+	data, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read ffmpeg args log: %v", err)
+	}
+	got := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(got) != len(wantPrefix)+1 || !slices.Equal(got[:len(wantPrefix)], wantPrefix) {
+		t.Errorf("ffmpeg args = %q, want prefix %q + output path", got, wantPrefix)
 	}
 }
