@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"fmt"
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -134,6 +136,31 @@ func validateRoot(root string) (string, error) {
 		return "", fmt.Errorf("root %q is not a directory", root)
 	}
 	return cleanRoot, nil
+}
+
+func GenerateReport(root string) (RepoReport, error) {
+	cleanRoot, err := validateRoot(root)
+	if err != nil {
+		return RepoReport{}, err
+	}
+
+	groups, err := discoverGroups(cleanRoot, nil)
+	if err != nil {
+		return RepoReport{}, err
+	}
+
+	report := RepoReport{
+		Packages: make([]PackageReport, 0, len(groups)),
+	}
+	for _, g := range groups {
+		allEdges, err := prepareGroup(g)
+		if err != nil {
+			return RepoReport{}, err
+		}
+		report.Packages = append(report.Packages, buildPackageReport(g, allEdges, nil, nil))
+	}
+
+	return report, nil
 }
 
 func discoverGroups(root string, allowedDotDirs map[string]struct{}) ([]*moduleGroup, error) {
@@ -367,4 +394,71 @@ func buildPackageReport(g *moduleGroup, edges []depEdge, scope, inDiff map[strin
 		ClassDiagram: renderClassDiagram(structs, compositions, dependencies),
 		Cycles:       cycles,
 	}
+}
+
+func parseGroupPass1(g *moduleGroup) error {
+	fset := token.NewFileSet()
+	for _, pkg := range g.pkgs {
+		for _, f := range pkg.files {
+			astFile, err := parser.ParseFile(fset, f.path, nil, 0)
+			if err != nil {
+				return fmt.Errorf("parse %s: %w", f.path, err)
+			}
+			f.astFile = astFile
+			if pkg.pkgName == "" && astFile.Name != nil {
+				pkg.pkgName = astFile.Name.Name
+			}
+
+			recordSymbol := func(name string) {
+				if name == "" || name == "_" {
+					return
+				}
+				if _, exists := pkg.topLevelSymbols[name]; !exists {
+					pkg.topLevelSymbols[name] = f.label
+				}
+			}
+
+			for _, decl := range astFile.Decls {
+				switch d := decl.(type) {
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						switch s := spec.(type) {
+						case *ast.TypeSpec:
+							if s.Name != nil && s.Name.Name != "_" {
+								recordSymbol(s.Name.Name)
+								if st, ok := s.Type.(*ast.StructType); ok {
+									pkg.structs = append(pkg.structs, &parsedStruct{
+										file:       f,
+										name:       s.Name.Name,
+										structType: st,
+									})
+								}
+							}
+						case *ast.ValueSpec:
+							for _, name := range s.Names {
+								if name != nil {
+									recordSymbol(name.Name)
+								}
+							}
+						}
+					}
+				case *ast.FuncDecl:
+					if d.Recv == nil {
+						if d.Name != nil && d.Name.Name != "init" {
+							recordSymbol(d.Name.Name)
+						}
+					} else if len(d.Recv.List) > 0 {
+						recvName := extractBaseTypeName(d.Recv.List[0].Type)
+						if recvName != "" && d.Name != nil && d.Name.Name != "_" {
+							pkg.methodsByRecv[recvName] = append(pkg.methodsByRecv[recvName], &parsedMethod{
+								file: f,
+								decl: d,
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
