@@ -576,3 +576,100 @@ func TestCycleDetection(t *testing.T) {
 		assertNoNullJSON(t, stdout)
 	})
 }
+
+func TestScopedOneHopChainAndStructFiltering(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"pkg/go.mod": "module example.com/chain\n\ngo 1.22\n",
+		"pkg/a.go": `package chain
+
+type A struct {
+	B B
+}
+
+func RunA() { RunB() }
+`,
+		"pkg/b.go": `package chain
+
+type B struct {
+	C C
+}
+
+type BExtra struct {
+	X int
+}
+
+func RunB() { RunC() }
+`,
+		"pkg/c.go": `package chain
+
+type C struct {
+	D D
+}
+
+func (c *C) Kept() {}
+
+func (c *C) ToOutOfScope() D {
+	return D{}
+}
+
+func RunC() { RunD() }
+`,
+		"pkg/d.go": `package chain
+
+type D struct {
+	Val int
+}
+
+func (c *C) OmittedMethod() D {
+	return D{}
+}
+
+func RunD() {}
+`,
+	})
+
+	report, err := GenerateScopedReport(dir, []string{"./pkg\\b.go"})
+	if err != nil {
+		t.Fatalf("GenerateScopedReport failed: %v", err)
+	}
+	if len(report.Packages) != 1 {
+		t.Fatalf("expected 1 package, got %d", len(report.Packages))
+	}
+	pkg := report.Packages[0]
+	if pkg.Dir != "pkg" {
+		t.Errorf("Dir = %q, want %q", pkg.Dir, "pkg")
+	}
+
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["a.go [影響]"]`,
+		`    f1["b.go"]`,
+		`    f2["c.go [影響]"]`,
+		`    f0 -->|"B, RunB"| f1`,
+		`    f1 -->|"C, RunC"| f2`,
+	}, "\n")
+	if pkg.DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
+	}
+
+	for _, want := range []string{
+		"class A {",
+		"class B {",
+		"class BExtra {",
+		"class C {",
+		"+Kept()",
+		"+ToOutOfScope() D",
+		"A *-- B",
+		"B *-- C",
+	} {
+		if !strings.Contains(pkg.ClassDiagram, want) {
+			t.Errorf("ClassDiagram missing %q:\n%s", want, pkg.ClassDiagram)
+		}
+	}
+	for _, unwanted := range []string{"class D", "OmittedMethod", "C *-- D", "C ..> D"} {
+		if strings.Contains(pkg.ClassDiagram, unwanted) {
+			t.Errorf("ClassDiagram unexpectedly contains %q:\n%s", unwanted, pkg.ClassDiagram)
+		}
+	}
+}
