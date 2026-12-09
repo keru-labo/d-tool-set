@@ -874,3 +874,143 @@ func TestCLIErrorOnInvalidChangedStdinJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestRealRepoSmoke(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+	transcribeDir := filepath.Join(repoRoot, "plugins", "d-tool-set", "tools", "transcribe")
+	if _, err := os.Stat(transcribeDir); err != nil {
+		t.Skipf("transcribe package not found at %s: %v", transcribeDir, err)
+	}
+
+	t.Run("unfiltered report includes acyclic transcribe full Mermaid graphs", func(t *testing.T) {
+		stdout := mustRunCLI(t, []string{"-root", repoRoot}, "")
+		if !strings.HasSuffix(stdout, "\n") {
+			t.Errorf("expected trailing newline in CLI JSON output")
+		}
+		assertNoNullJSON(t, stdout)
+
+		var report RepoReport
+		if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+			t.Fatalf("unmarshal CLI JSON: %v", err)
+		}
+
+		var transcribe *PackageReport
+		for i := range report.Packages {
+			if report.Packages[i].Dir == "plugins/d-tool-set/tools/transcribe" {
+				transcribe = &report.Packages[i]
+				break
+			}
+		}
+		if transcribe == nil {
+			t.Fatalf("transcribe package not found in report: %+v", report.Packages)
+		}
+
+		if len(transcribe.Cycles) != 0 {
+			t.Errorf("got cycles %v, want empty", transcribe.Cycles)
+		}
+
+		if strings.Contains(transcribe.DepGraph, "[影響]") {
+			t.Errorf("unfiltered DepGraph must not mark [影響]:\n%s", transcribe.DepGraph)
+		}
+		for _, want := range []string{
+			`graph LR`,
+			`f0["cache.go"]`,
+			`f1["main.go"]`,
+			`f2["pipeline.go"]`,
+			`f3["timecode.go"]`,
+			`f1 -->|"Config, ExecDeps, TimeRange, Transcribe"| f2`,
+			`f2 -->|"CacheKeyInput, ComputeCacheKey, FileCache"| f0`,
+		} {
+			if !strings.Contains(transcribe.DepGraph, want) {
+				t.Errorf("DepGraph missing %q:\n%s", want, transcribe.DepGraph)
+			}
+		}
+		if strings.Contains(transcribe.DepGraph, `f0 -->`) {
+			t.Errorf("DepGraph should not have outgoing edge from cache.go:\n%s", transcribe.DepGraph)
+		}
+		assertBalancedTildes(t, transcribe.ClassDiagram)
+		for _, want := range []string{
+			"classDiagram",
+			"Config *-- TimeRange",
+			"Result *-- Segment",
+			"+Load(key string) byte[], bool, error",
+			"+Save(key string, data byte[]) error",
+		} {
+			if !strings.Contains(transcribe.ClassDiagram, want) {
+				t.Errorf("ClassDiagram missing %q:\n%s", want, transcribe.ClassDiagram)
+			}
+		}
+		if strings.Contains(transcribe.ClassDiagram, "FileCache ..> Result") {
+			t.Errorf("ClassDiagram should not have FileCache ..> Result dependency:\n%s", transcribe.ClassDiagram)
+		}
+	})
+
+	t.Run("scoped report on transcribe/main.go marks impact nodes and excludes cache.go", func(t *testing.T) {
+		report, err := GenerateScopedReport(repoRoot, []string{"plugins/d-tool-set/tools/transcribe/main.go"})
+		if err != nil {
+			t.Fatalf("GenerateScopedReport failed: %v", err)
+		}
+		if len(report.Packages) != 1 {
+			t.Fatalf("expected 1 package, got %+v", report.Packages)
+		}
+		pkg := report.Packages[0]
+		if pkg.Dir != "plugins/d-tool-set/tools/transcribe" {
+			t.Errorf("Dir = %q, want transcribe", pkg.Dir)
+		}
+
+		if len(pkg.Cycles) != 0 {
+			t.Errorf("Cycles = %v, want empty", pkg.Cycles)
+		}
+		for _, want := range []string{
+			`f0["main.go"]`,
+			`f1["pipeline.go [影響]"]`,
+			`f2["timecode.go [影響]"]`,
+		} {
+			if !strings.Contains(pkg.DepGraph, want) {
+				t.Errorf("scoped DepGraph missing %q:\n%s", want, pkg.DepGraph)
+			}
+		}
+		if strings.Contains(pkg.DepGraph, "cache.go") || strings.Contains(pkg.ClassDiagram, "FileCache") {
+			t.Errorf("cache.go should be excluded from scoped report")
+		}
+	})
+
+	t.Run("scoped report on .github/scripts/go-diagrams produces valid Mermaid without nested tildes", func(t *testing.T) {
+		input := `[".github/scripts/go-diagrams/main.go",".github/scripts/go-diagrams/analyze.go"]`
+		stdout := mustRunCLI(t, []string{"-root", repoRoot, "-changed-stdin"}, input)
+		assertNoNullJSON(t, stdout)
+
+		var report RepoReport
+		if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+			t.Fatalf("unmarshal CLI JSON: %v", err)
+		}
+		if len(report.Packages) != 1 {
+			t.Fatalf("expected 1 package (.github/scripts/go-diagrams), got %+v", report.Packages)
+		}
+		pkg := report.Packages[0]
+		if pkg.Dir != ".github/scripts/go-diagrams" {
+			t.Errorf("Dir = %q, want %q", pkg.Dir, ".github/scripts/go-diagrams")
+		}
+		for _, want := range []string{
+			`f0["analyze.go"]`,
+			`f1["main.go"]`,
+			`f2["render.go [影響]"]`,
+			`f3["scope.go [影響]"]`,
+		} {
+			if !strings.Contains(pkg.DepGraph, want) {
+				t.Errorf("scoped DepGraph missing %q:\n%s", want, pkg.DepGraph)
+			}
+		}
+		assertBalancedTildes(t, pkg.ClassDiagram)
+		if !strings.Contains(pkg.ClassDiagram, "map~edgeKey, map[string]struct~ edgeSyms") {
+			t.Errorf("expected refWalker.edgeSyms to format without nested tildes:\n%s", pkg.ClassDiagram)
+		}
+		wantCycles := [][]string{{"analyze.go", "render.go"}}
+		if !reflect.DeepEqual(pkg.Cycles, wantCycles) {
+			t.Errorf("Cycles = %v, want %v", pkg.Cycles, wantCycles)
+		}
+	})
+}
