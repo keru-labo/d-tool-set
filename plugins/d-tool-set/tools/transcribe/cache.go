@@ -48,36 +48,21 @@ func (c FileCache) Path(key string) string {
 	return filepath.Join(c.Dir, key+".json")
 }
 
-func (c FileCache) Load(key string) (Result, bool, error) {
+func (c FileCache) Load(key string) ([]byte, bool, error) {
 	data, err := os.ReadFile(c.Path(key))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return Result{}, false, nil
+			return nil, false, nil
 		}
-		return Result{}, false, err
+		return nil, false, err
 	}
-	var res Result
-	if err := json.Unmarshal(data, &res); err != nil || res.File == "" {
-		return Result{}, false, nil
-	}
-	if res.Segments == nil {
-		res.Segments = []Segment{}
-	}
-	return res, true, nil
+	return data, true, nil
 }
 
-func (c FileCache) Save(key string, res Result) error {
+func (c FileCache) Save(key string, data []byte) error {
 	if err := os.MkdirAll(c.Dir, 0o755); err != nil {
 		return err
 	}
-	if res.Segments == nil {
-		res.Segments = []Segment{}
-	}
-	data, err := json.Marshal(res)
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
 
 	tmp, err := os.CreateTemp(c.Dir, key+".tmp.*")
 	if err != nil {

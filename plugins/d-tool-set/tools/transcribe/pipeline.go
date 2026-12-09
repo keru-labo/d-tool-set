@@ -265,12 +265,18 @@ func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) 
 			Model:   cfg.ModelPath,
 		})
 		cache = FileCache{Dir: cfg.CacheDir}
-		res, ok, err := cache.Load(key)
+		data, ok, err := cache.Load(key)
 		if err != nil {
 			return Result{}, fmt.Errorf("load cache: %w", err)
 		}
 		if ok {
-			return res, nil
+			var res Result
+			if err := json.Unmarshal(data, &res); err == nil && res.File != "" {
+				if res.Segments == nil {
+					res.Segments = []Segment{}
+				}
+				return res, nil
+			}
 		}
 	}
 
@@ -303,7 +309,11 @@ func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) 
 
 	res := ConvertWhisperOutput(cfg.MediaFile, cfg.Range.Start, end, raw)
 	if !cfg.NoCache {
-		if err := cache.Save(key, res); err != nil {
+		data, err := json.Marshal(res)
+		if err != nil {
+			return Result{}, fmt.Errorf("marshal cache: %w", err)
+		}
+		if err := cache.Save(key, append(data, '\n')); err != nil {
 			return Result{}, fmt.Errorf("save cache: %w", err)
 		}
 	}
