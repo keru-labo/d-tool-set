@@ -928,3 +928,107 @@ func (w *refWalker) walkStmt(stmt ast.Stmt) {
 		w.scopes.pop()
 	}
 }
+
+func (w *refWalker) walkExpr(expr ast.Expr) {
+	if expr == nil {
+		return
+	}
+	switch e := expr.(type) {
+	case *ast.Ident:
+		w.handleIdent(e.Name)
+	case *ast.Ellipsis:
+		w.walkExpr(e.Elt)
+	case *ast.FuncLit:
+		w.scopes.push()
+		if e.Type != nil {
+			w.walkFieldTypes(e.Type.Params)
+			w.walkFieldTypes(e.Type.Results)
+			w.scopes.declareFields(e.Type.Params)
+			w.scopes.declareFields(e.Type.Results)
+		}
+		if e.Body != nil {
+			for _, sub := range e.Body.List {
+				w.walkStmt(sub)
+			}
+		}
+		w.scopes.pop()
+	case *ast.CompositeLit:
+		w.walkExpr(e.Type)
+		for _, elt := range e.Elts {
+			w.walkExpr(elt)
+		}
+	case *ast.ParenExpr:
+		w.walkExpr(e.X)
+	case *ast.SelectorExpr:
+		if id, ok := e.X.(*ast.Ident); ok && !w.scopes.isShadowed(id.Name) {
+			if ref, isInternal := w.file.internalImports[id.Name]; isInternal {
+				if targetFile, exists := ref.pkg.topLevelSymbols[e.Sel.Name]; exists {
+					ref.matched = true
+					w.addEdge(targetFile, id.Name+"."+e.Sel.Name)
+				}
+				return
+			}
+			if _, isImport := w.file.allImportNames[id.Name]; isImport {
+				return
+			}
+		}
+		w.walkExpr(e.X)
+	case *ast.IndexExpr:
+		w.walkExpr(e.X)
+		w.walkExpr(e.Index)
+	case *ast.IndexListExpr:
+		w.walkExpr(e.X)
+		for _, idx := range e.Indices {
+			w.walkExpr(idx)
+		}
+	case *ast.SliceExpr:
+		w.walkExpr(e.X)
+		w.walkExpr(e.Low)
+		w.walkExpr(e.High)
+		w.walkExpr(e.Max)
+	case *ast.TypeAssertExpr:
+		w.walkExpr(e.X)
+		w.walkExpr(e.Type)
+	case *ast.CallExpr:
+		w.walkExpr(e.Fun)
+		for _, arg := range e.Args {
+			w.walkExpr(arg)
+		}
+	case *ast.StarExpr:
+		w.walkExpr(e.X)
+	case *ast.UnaryExpr:
+		w.walkExpr(e.X)
+	case *ast.BinaryExpr:
+		w.walkExpr(e.X)
+		w.walkExpr(e.Y)
+	case *ast.KeyValueExpr:
+		if _, isIdent := e.Key.(*ast.Ident); !isIdent {
+			w.walkExpr(e.Key)
+		}
+		w.walkExpr(e.Value)
+	case *ast.ArrayType:
+		w.walkExpr(e.Len)
+		w.walkExpr(e.Elt)
+	case *ast.StructType:
+		w.walkFieldTypes(e.Fields)
+	case *ast.FuncType:
+		if e.TypeParams != nil {
+			w.scopes.push()
+			w.scopes.declareFields(e.TypeParams)
+			w.walkFieldTypes(e.TypeParams)
+			w.walkFieldTypes(e.Params)
+			w.walkFieldTypes(e.Results)
+			w.scopes.pop()
+		} else {
+			w.walkFieldTypes(e.Params)
+			w.walkFieldTypes(e.Results)
+		}
+	case *ast.InterfaceType:
+		w.walkFieldTypes(e.Methods)
+	case *ast.MapType:
+		w.walkExpr(e.Key)
+		w.walkExpr(e.Value)
+	case *ast.ChanType:
+		w.walkExpr(e.Value)
+	}
+}
