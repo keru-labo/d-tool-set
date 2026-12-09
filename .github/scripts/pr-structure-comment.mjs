@@ -5,6 +5,9 @@ import { pathToFileURL } from 'node:url';
 
 export const COMMENT_MARKER = '<!-- pr-structure-diagram -->';
 
+export const GO_DIAGRAM_SCOPE_NOTE =
+  '範囲: 差分ファイルと、差分ファイルが参照する依存先・差分ファイルを参照する依存元（各1ホップ）のみ表示します（`[影響]` は差分外）。';
+
 export const CHANGE_MARKER_BY_STATUS = Object.freeze({
   added: '◀ [A]',
   modified: '◀ [M]',
@@ -281,8 +284,81 @@ export function renderStackDiagram(openPrs, currentPrNumber, defaultBranch = 'ma
   return blocks.join('\n\n');
 }
 
-export function renderCommentBody({ treeHtml, stackText }) {
+export function formatCycle(cycle) {
+  if (!Array.isArray(cycle) || cycle.length === 0) {
+    return '';
+  }
+  if (cycle.length === 2) {
+    return `\`${cycle[0]}\` ⇄ \`${cycle[1]}\``;
+  }
+  return [...cycle, cycle[0]].map((file) => `\`${file}\``).join(' → ');
+}
+
+function renderMermaidBlock(diagram) {
+  return ['```mermaid', diagram.trim(), '```'].join('\n');
+}
+
+function renderCycleBlock(cycles) {
+  if (!Array.isArray(cycles) || cycles.length === 0) {
+    return '';
+  }
+  if (cycles.length === 1) {
+    return `循環依存を検出: ${formatCycle(cycles[0])}`;
+  }
   return [
+    '循環依存を検出:',
+    ...cycles.map((cycle) => `- ${formatCycle(cycle)}`),
+  ].join('\n');
+}
+
+export function renderGoDiagramSections(goReport) {
+  if (!goReport || !Array.isArray(goReport.packages)) {
+    return '';
+  }
+
+  const packages = goReport.packages.filter(
+    (pkg) => typeof pkg?.depGraph === 'string' && pkg.depGraph.trim().length > 0,
+  );
+  if (packages.length === 0) {
+    return '';
+  }
+
+  const single = packages.length === 1;
+  const depBlocks = single
+    ? ['## ファイル依存関係', `対象: \`${packages[0].dir}\``, GO_DIAGRAM_SCOPE_NOTE]
+    : ['## ファイル依存関係', GO_DIAGRAM_SCOPE_NOTE];
+
+  for (const pkg of packages) {
+    if (!single) {
+      depBlocks.push(`### \`${pkg.dir}\``);
+    }
+    depBlocks.push(renderMermaidBlock(pkg.depGraph));
+    const cycleBlock = renderCycleBlock(pkg.cycles);
+    if (cycleBlock) {
+      depBlocks.push(cycleBlock);
+    }
+  }
+  const sections = [depBlocks.join('\n\n')];
+
+  const packagesWithClasses = packages.filter(
+    (pkg) => typeof pkg.classDiagram === 'string' && pkg.classDiagram.trim().length > 0,
+  );
+  if (packagesWithClasses.length > 0) {
+    const classBlocks = ['## 型の図'];
+    for (const pkg of packagesWithClasses) {
+      if (!single) {
+        classBlocks.push(`### \`${pkg.dir}\``);
+      }
+      classBlocks.push(renderMermaidBlock(pkg.classDiagram));
+    }
+    sections.push(classBlocks.join('\n\n'));
+  }
+
+  return sections.join('\n\n');
+}
+
+export function renderCommentBody({ treeHtml, stackText, goReport }) {
+  const base = [
     COMMENT_MARKER,
     '',
     '## PR スタック',
@@ -298,6 +374,9 @@ export function renderCommentBody({ treeHtml, stackText }) {
     '',
     '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー / [D] 削除',
   ].join('\n');
+
+  const goSections = renderGoDiagramSections(goReport);
+  return goSections ? `${base}\n\n${goSections}` : base;
 }
 
 export function findExistingComment(comments, marker = COMMENT_MARKER) {
