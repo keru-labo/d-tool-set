@@ -726,3 +726,103 @@ func (w *refWalker) addEdge(targetFile, symbol string) {
 	}
 	set[symbol] = struct{}{}
 }
+
+func (w *refWalker) walkDecl(decl ast.Decl) {
+	switch d := decl.(type) {
+	case *ast.GenDecl:
+		for _, spec := range d.Specs {
+			switch s := spec.(type) {
+			case *ast.TypeSpec:
+				if s.Name != nil {
+					w.scopes.declare(s.Name.Name)
+				}
+				if s.TypeParams != nil {
+					w.scopes.push()
+					w.scopes.declareFields(s.TypeParams)
+					w.walkFieldTypes(s.TypeParams)
+					w.walkExpr(s.Type)
+					w.scopes.pop()
+				} else {
+					w.walkExpr(s.Type)
+				}
+			case *ast.ValueSpec:
+				w.walkExpr(s.Type)
+				for _, val := range s.Values {
+					w.walkExpr(val)
+				}
+				for _, name := range s.Names {
+					if name != nil {
+						w.scopes.declare(name.Name)
+					}
+				}
+			}
+		}
+	case *ast.FuncDecl:
+		w.scopes.push()
+		if d.Recv != nil {
+			for _, field := range d.Recv.List {
+				w.walkReceiverType(field.Type)
+			}
+			w.scopes.declareFields(d.Recv)
+		}
+		if d.Type != nil {
+			if d.Type.TypeParams != nil {
+				w.scopes.declareFields(d.Type.TypeParams)
+				w.walkFieldTypes(d.Type.TypeParams)
+			}
+			w.walkFieldTypes(d.Type.Params)
+			w.walkFieldTypes(d.Type.Results)
+			w.scopes.declareFields(d.Type.Params)
+			w.scopes.declareFields(d.Type.Results)
+		}
+		if d.Body != nil {
+			for _, stmt := range d.Body.List {
+				w.walkStmt(stmt)
+			}
+		}
+		w.scopes.pop()
+	}
+}
+
+func (w *refWalker) walkReceiverType(expr ast.Expr) {
+	for {
+		switch e := expr.(type) {
+		case *ast.StarExpr:
+			expr = e.X
+		case *ast.ParenExpr:
+			expr = e.X
+		case *ast.IndexExpr:
+			if id, ok := e.Index.(*ast.Ident); ok {
+				w.scopes.declare(id.Name)
+			}
+			expr = e.X
+		case *ast.IndexListExpr:
+			for _, idx := range e.Indices {
+				if id, ok := idx.(*ast.Ident); ok {
+					w.scopes.declare(id.Name)
+				}
+			}
+			expr = e.X
+		default:
+			w.walkExpr(expr)
+			return
+		}
+	}
+}
+
+func (w *refWalker) declareOrWalk(expr ast.Expr) {
+	if id, ok := expr.(*ast.Ident); ok {
+		w.scopes.declare(id.Name)
+	} else {
+		w.walkExpr(expr)
+	}
+}
+
+func (w *refWalker) walkFieldTypes(fields *ast.FieldList) {
+	if fields == nil {
+		return
+	}
+	for _, f := range fields.List {
+		w.walkExpr(f.Type)
+	}
+}
