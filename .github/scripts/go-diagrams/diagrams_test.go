@@ -179,3 +179,80 @@ func (c *Container) Clone() *Container {
 		}
 	}
 }
+
+func TestNestedGenericsAvoidNestedTildes(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module example.com/nested\n\ngo 1.22\n",
+		"nested.go": `package nested
+
+type Box[T any] struct {
+	Val T
+}
+
+type Pair[K any, V any] struct {
+	K K
+	V V
+}
+
+type Complex struct {
+	NestedMap    map[string]map[int]struct{}
+	MapOfSlices  map[string][]map[int]string
+	MapOfChan    map[string]chan int
+	ChanOfMap    chan map[string]int
+	BoxOfMap     Box[map[string]int]
+	PairOfNested Pair[Box[int], map[string]chan bool]
+	SliceOfMaps  []map[string]struct{}
+}
+`,
+	})
+
+	report, err := GenerateReport(dir)
+	if err != nil {
+		t.Fatalf("GenerateReport failed: %v", err)
+	}
+	cd := report.Packages[0].ClassDiagram
+	assertBalancedTildes(t, cd)
+
+	for _, wantLine := range []string{
+		"        +map~string, map[int]struct~ NestedMap",
+		"        +map~string, map[int]string[]~ MapOfSlices",
+		"        +map~string, chan int~ MapOfChan",
+		"        +chan~map[string]int~ ChanOfMap",
+		"        +Box~map[string]int~ BoxOfMap",
+		"        +Pair~Box[int], map[string]chan bool~ PairOfNested",
+		"        +map~string, struct~[] SliceOfMaps",
+	} {
+		if !strings.Contains(cd, wantLine) {
+			t.Errorf("ClassDiagram missing %q:\n%s", wantLine, cd)
+		}
+	}
+}
+
+func TestRenderDepGraphEmptyEdgeSymbolsAndEscaping(t *testing.T) {
+	files := []depFile{
+		{label: `a"1.go`, inDiff: true},
+		{label: `b<2>.go`, inDiff: false},
+	}
+	edges := []depEdge{
+		{from: `a"1.go`, to: `b<2>.go`, symbols: nil},
+		{from: `b<2>.go`, to: `a"1.go`, symbols: []string{"S1", "S2", "S3", "S4", "S5", "S6"}},
+	}
+
+	gotScoped := renderDepGraph(files, edges, true)
+	wantScoped := strings.Join([]string{
+		`graph LR`,
+		`    f0["a&quot;1.go"]`,
+		`    f1["b&lt;2&gt;.go [影響]"]`,
+		`    f0 --> f1`,
+		`    f1 -->|"S1, S2, S3, S4, ... (+2)"| f0`,
+	}, "\n")
+	if gotScoped != wantScoped {
+		t.Errorf("scoped DepGraph =\n%s\nwant:\n%s", gotScoped, wantScoped)
+	}
+
+	gotUnfiltered := renderDepGraph(files, edges, false)
+	if strings.Contains(gotUnfiltered, "[影響]") {
+		t.Errorf("unfiltered DepGraph must not contain [影響]:\n%s", gotUnfiltered)
+	}
+}
