@@ -429,3 +429,95 @@ func useMany() int {
 		t.Errorf("DepGraph =\n%s\nwant:\n%s", report.Packages[0].DepGraph, wantDepGraph)
 	}
 }
+
+func TestCrossPackageModuleDependencies(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module example.com/app\n\ngo 1.22\n",
+		"cmd/main.go": `package main
+
+import (
+	"fmt"
+	_ "example.com/app/pkg/boot"
+	. "example.com/app/pkg/dotpkg"
+	st "example.com/app/pkg/store"
+)
+
+type App struct {
+	DB *st.Store
+}
+
+func (a *App) Load() st.Record {
+	fmt.Println(DotValue)
+	return st.NewRecord()
+}
+`,
+		"pkg/boot/a.go": `package boot
+
+func init() {}
+`,
+		"pkg/boot/b.go": `package boot
+
+var unused = 1
+`,
+		"pkg/dotpkg/dot.go": `package dotpkg
+
+const DotValue = "ok"
+`,
+		"pkg/store/factory.go": `package store
+
+func NewRecord() Record {
+	return Record{}
+}
+`,
+		"pkg/store/store.go": `package store
+
+type Store struct {
+	DSN string
+}
+
+type Record struct {
+	ID string
+}
+`,
+	})
+
+	report, err := GenerateReport(dir)
+	if err != nil {
+		t.Fatalf("GenerateReport failed: %v", err)
+	}
+	if len(report.Packages) != 1 {
+		t.Fatalf("expected 1 grouped module report, got %d", len(report.Packages))
+	}
+	pkg := report.Packages[0]
+
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["cmd/main.go"]`,
+		`    f1["pkg/boot/a.go"]`,
+		`    f2["pkg/boot/b.go"]`,
+		`    f3["pkg/dotpkg/dot.go"]`,
+		`    f4["pkg/store/factory.go"]`,
+		`    f5["pkg/store/store.go"]`,
+		`    f0 -->|"import pkg/boot"| f1`,
+		`    f0 -->|"DotValue"| f3`,
+		`    f0 -->|"st.NewRecord"| f4`,
+		`    f0 -->|"st.Record, st.Store"| f5`,
+		`    f4 -->|"Record"| f5`,
+	}, "\n")
+	if pkg.DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
+	}
+
+	for _, wantLine := range []string{
+		"    class main_App {",
+		"    class store_Store {",
+		"    class store_Record {",
+		"    main_App *-- store_Store",
+		"    main_App ..> store_Record : Load",
+	} {
+		if !strings.Contains(pkg.ClassDiagram, wantLine) {
+			t.Errorf("ClassDiagram missing %q:\n%s", wantLine, pkg.ClassDiagram)
+		}
+	}
+}
