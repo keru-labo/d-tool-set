@@ -676,3 +676,100 @@ test('renderGoDiagramSections handles multiple cycles, no structs, and single pa
   );
 });
 
+test('renderGoDiagramSections renders multiple packages with subheadings, single scope note, plain cycles, and omits packages or section without structs', () => {
+  const mixedStructsReport = {
+    packages: [
+      {
+        dir: 'cmd/app',
+        depGraph: [
+          'graph LR',
+          '    f0["config.go [影響]"]',
+          '    f1["main.go"]',
+          '    f1 -->|"LoadConfig"| f0',
+        ].join('\n'),
+        classDiagram: '',
+        cycles: [],
+      },
+      {
+        dir: 'internal/core',
+        depGraph: [
+          'graph LR',
+          '    f0["a.go"]',
+          '    f1["b.go [影響]"]',
+          '    f0 -->|"B"| f1',
+          '    f1 -->|"A"| f0',
+        ].join('\n'),
+        classDiagram: [
+          'classDiagram',
+          '    class Engine',
+          '    class Store',
+          '    Engine *-- Store',
+        ].join('\n'),
+        cycles: [['a.go', 'b.go']],
+      },
+    ],
+  };
+
+  const expectedMixed = [
+    '## ファイル依存関係',
+    '',
+    GO_DIAGRAM_SCOPE_NOTE,
+    '',
+    '### `cmd/app`',
+    '',
+    '```mermaid',
+    'graph LR',
+    '    f0["config.go [影響]"]',
+    '    f1["main.go"]',
+    '    f1 -->|"LoadConfig"| f0',
+    '```',
+    '',
+    '### `internal/core`',
+    '',
+    '```mermaid',
+    'graph LR',
+    '    f0["a.go"]',
+    '    f1["b.go [影響]"]',
+    '    f0 -->|"B"| f1',
+    '    f1 -->|"A"| f0',
+    '```',
+    '',
+    '循環依存を検出: `a.go` ⇄ `b.go`',
+    '',
+    '## 型の図',
+    '',
+    '### `internal/core`',
+    '',
+    '```mermaid',
+    'classDiagram',
+    '    class Engine',
+    '    class Store',
+    '    Engine *-- Store',
+    '```',
+  ].join('\n');
+
+  assert.equal(renderGoDiagramSections(mixedStructsReport), expectedMixed);
+
+  const noStructsReport = {
+    packages: [
+      {
+        dir: 'pkg/alpha',
+        depGraph: 'graph LR\n    f0["a.go"]',
+        classDiagram: '',
+        cycles: [],
+      },
+      {
+        dir: 'pkg/beta',
+        depGraph: 'graph LR\n    f0["b.go"]',
+        classDiagram: '',
+        cycles: [],
+      },
+    ],
+  };
+
+  const renderedNoStructs = renderGoDiagramSections(noStructsReport);
+  assert.equal(renderedNoStructs.includes('## 型の図'), false);
+  assert.equal(renderedNoStructs.includes('### `pkg/alpha`'), true);
+  assert.equal(renderedNoStructs.includes('### `pkg/beta`'), true);
+});
+
