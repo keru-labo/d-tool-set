@@ -25,15 +25,12 @@ type PackageReport struct {
 	Dir          string     `json:"dir"`
 	DepGraph     string     `json:"depGraph"`
 	ClassDiagram string     `json:"classDiagram"`
-	Files        []FileNode `json:"files"`
-	StructFiles  []FileNode `json:"structFiles"`
 	Cycles       [][]string `json:"cycles"`
 }
 
-type FileNode struct {
-	Label  string `json:"label"`
-	Path   string `json:"path"`
-	InDiff bool   `json:"inDiff"`
+type depFile struct {
+	label  string
+	inDiff bool
 }
 
 type depEdge struct {
@@ -380,36 +377,33 @@ func prepareGroup(g *moduleGroup) ([]depEdge, error) {
 }
 
 func buildPackageReport(g *moduleGroup, edges []depEdge, scope, inDiff map[string]bool) PackageReport {
-	files := make([]FileNode, 0)
+	files := make([]depFile, 0)
 	for _, dir := range g.pkgDirs {
 		for _, f := range g.pkgs[dir].files {
 			if scope != nil && !scope[f.label] {
 				continue
 			}
-			files = append(files, FileNode{
-				Label:  f.label,
-				Path:   f.repoPath,
-				InDiff: inDiff[f.label],
+			files = append(files, depFile{
+				label:  f.label,
+				inDiff: inDiff[f.label],
 			})
 		}
 	}
 	sort.Slice(files, func(i, j int) bool {
-		return files[i].Label < files[j].Label
+		return files[i].label < files[j].label
 	})
 
 	labels := make([]string, len(files))
 	for i, f := range files {
-		labels[i] = f.Label
+		labels[i] = f.label
 	}
 	cycles := detectCycles(labels, edges)
-	structs, structFiles, compositions, dependencies := analyzeStructs(g, scope, inDiff)
+	structs, compositions, dependencies := analyzeStructs(g, scope)
 
 	return PackageReport{
 		Dir:          g.relDir,
 		DepGraph:     renderDepGraph(files, edges, scope != nil),
 		ClassDiagram: renderClassDiagram(structs, compositions, dependencies),
-		Files:        files,
-		StructFiles:  structFiles,
 		Cycles:       cycles,
 	}
 }
@@ -1263,9 +1257,8 @@ func tarjanSCC(n int, adj [][]int) [][]int {
 	return sccs
 }
 
-func analyzeStructs(g *moduleGroup, scope, inDiff map[string]bool) ([]structInfo, []FileNode, []structRel, []structDep) {
+func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []structRel, []structDep) {
 	structs := make([]structInfo, 0)
-	structFilesByLabel := make(map[string]FileNode)
 	scopedStructNames := make(map[string]bool)
 	compSet := make(map[structRel]struct{})
 	depMap := make(map[structRel]map[string]struct{})
@@ -1291,13 +1284,6 @@ func analyzeStructs(g *moduleGroup, scope, inDiff map[string]bool) ([]structInfo
 			}
 			className := g.structClassName[structKey{pkgDir: pkg.dir, name: ps.name}]
 			scopedStructNames[className] = true
-			if _, exists := structFilesByLabel[ps.file.label]; !exists {
-				structFilesByLabel[ps.file.label] = FileNode{
-					Label:  ps.file.label,
-					Path:   ps.file.repoPath,
-					InDiff: inDiff[ps.file.label],
-				}
-			}
 			info := structInfo{
 				className: className,
 			}
@@ -1383,14 +1369,6 @@ func analyzeStructs(g *moduleGroup, scope, inDiff map[string]bool) ([]structInfo
 		return structs[i].className < structs[j].className
 	})
 
-	structFiles := make([]FileNode, 0, len(structFilesByLabel))
-	for _, fn := range structFilesByLabel {
-		structFiles = append(structFiles, fn)
-	}
-	sort.Slice(structFiles, func(i, j int) bool {
-		return structFiles[i].Label < structFiles[j].Label
-	})
-
 	compositions := make([]structRel, 0, len(compSet))
 	for rel := range compSet {
 		if !scopedStructNames[rel.from] || !scopedStructNames[rel.to] {
@@ -1428,7 +1406,7 @@ func analyzeStructs(g *moduleGroup, scope, inDiff map[string]bool) ([]structInfo
 		return dependencies[i].to < dependencies[j].to
 	})
 
-	return structs, structFiles, compositions, dependencies
+	return structs, compositions, dependencies
 }
 
 func collectFuncTypeRefs(ft *ast.FuncType, pkg *analyzedPkg, file *analyzedFile, g *moduleGroup, out map[string]struct{}) {
