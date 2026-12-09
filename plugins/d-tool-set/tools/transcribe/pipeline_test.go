@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -310,4 +311,67 @@ echo "ffmpeg stdout noise"
 		t.Fatal(err)
 	}
 	return fakeFFmpeg
+}
+
+func TestPipelineWithFakeFFmpegVerifiesExactArgs(t *testing.T) {
+	dir := t.TempDir()
+	media := filepath.Join(dir, "input.wav")
+	writeTestWAV(t, media, 16000, 16000*4)
+	model := createDummyFile(t, dir, "model.bin")
+	cacheDir := filepath.Join(dir, "cache")
+	argsLog := filepath.Join(dir, "ffmpeg-args.txt")
+	templateWAV := filepath.Join(dir, "template-2s.wav")
+	writeTestWAV(t, templateWAV, 16000, 16000*2)
+
+	fakeFFmpeg := writeFakeFFmpegScript(t, dir, argsLog, templateWAV)
+	fakeWhisper := writeFakeWhisperScript(t, dir, "", 0)
+	deps := ExecDeps{FFmpegBin: fakeFFmpeg}
+
+	var stdout, stderr bytes.Buffer
+	code := runWithDeps(
+		context.Background(),
+		[]string{media, "--start", "10", "--end", "15", "--model", model, "--whisper-cli", fakeWhisper, "--cache-dir", cacheDir},
+		nil, deps, &stdout, &stderr,
+	)
+	if code != 0 {
+		t.Fatalf("runWithDeps failed (code %d): %s", code, stderr.String())
+	}
+
+	assertFFmpegArgs(t, argsLog, []string{
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-ss", "10",
+		"-i", media,
+		"-t", "5",
+		"-vn", "-sn", "-dn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+	})
+
+	var res Result
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("stdout is not valid JSON (%q): %v", stdout.String(), err)
+	}
+	if res.Start != 10 || res.End != 15 {
+		t.Errorf("Result Start/End = %v/%v, want 10/15", res.Start, res.End)
+	}
+	if len(res.Segments) != 2 || res.Segments[0].Start != 10 || res.Segments[0].End != 10.38 || res.Segments[1].End != 11.2 {
+		t.Errorf("unexpected segments: %+v", res.Segments)
+	}
+	if res.Text != "言いたかった" {
+		t.Errorf("Text = %q, want %q", res.Text, "言いたかった")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = runWithDeps(
+		context.Background(),
+		[]string{media, "--model", model, "--whisper-cli", fakeWhisper, "--cache-dir", cacheDir},
+		nil, deps, &stdout, &stderr,
+	)
+	if code != 0 {
+		t.Fatalf("default range runWithDeps failed (code %d): %s", code, stderr.String())
+	}
+	assertFFmpegArgs(t, argsLog, []string{
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-i", media,
+		"-vn", "-sn", "-dn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+	})
 }
