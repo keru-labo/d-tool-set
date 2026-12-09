@@ -581,3 +581,98 @@ test('renderCommentBody and renderGoDiagramSections render a single Go package w
   );
 });
 
+test('renderGoDiagramSections handles multiple cycles, no structs, and single packages without cycles', () => {
+  const multiCycleReport = {
+    packages: [
+      {
+        dir: 'tools/sample',
+        depGraph: [
+          'graph LR',
+          '    f0["a.go"]',
+          '    f1["b.go [影響]"]',
+          '    f2["c.go [影響]"]',
+          '    f0 -->|"B"| f1',
+          '    f1 -->|"A"| f0',
+          '    f1 -->|"C"| f2',
+          '    f2 -->|"A"| f0',
+        ].join('\n'),
+        classDiagram: '',
+        cycles: [
+          ['a.go', 'b.go'],
+          ['a.go', 'b.go', 'c.go'],
+        ],
+      },
+    ],
+  };
+
+  const expectedMultiCycle = [
+    '## ファイル依存関係',
+    '',
+    '対象: `tools/sample`',
+    '',
+    GO_DIAGRAM_SCOPE_NOTE,
+    '',
+    '```mermaid',
+    'graph LR',
+    '    f0["a.go"]',
+    '    f1["b.go [影響]"]',
+    '    f2["c.go [影響]"]',
+    '    f0 -->|"B"| f1',
+    '    f1 -->|"A"| f0',
+    '    f1 -->|"C"| f2',
+    '    f2 -->|"A"| f0',
+    '```',
+    '',
+    '循環依存を検出:',
+    '- `a.go` ⇄ `b.go`',
+    '- `a.go` → `b.go` → `c.go` → `a.go`',
+  ].join('\n');
+
+  assert.equal(renderGoDiagramSections(multiCycleReport), expectedMultiCycle);
+
+  const acyclicStructReport = {
+    packages: [
+      {
+        dir: 'tools/clean',
+        depGraph: [
+          'graph LR',
+          '    f0["main.go"]',
+          '    f1["types.go [影響]"]',
+          '    f0 -->|"Flags"| f1',
+        ].join('\n'),
+        classDiagram: ['classDiagram', '    class Flags {', '        +bool Verbose', '    }'].join(
+          '\n',
+        ),
+        cycles: [],
+      },
+    ],
+  };
+
+  assert.equal(
+    renderGoDiagramSections(acyclicStructReport),
+    [
+      '## ファイル依存関係',
+      '',
+      '対象: `tools/clean`',
+      '',
+      GO_DIAGRAM_SCOPE_NOTE,
+      '',
+      '```mermaid',
+      'graph LR',
+      '    f0["main.go"]',
+      '    f1["types.go [影響]"]',
+      '    f0 -->|"Flags"| f1',
+      '```',
+      '',
+      '## 型の図',
+      '',
+      '```mermaid',
+      'classDiagram',
+      '    class Flags {',
+      '        +bool Verbose',
+      '    }',
+      '```',
+    ].join('\n'),
+  );
+});
+
