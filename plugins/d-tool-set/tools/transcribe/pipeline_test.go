@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConvertWhisperOutput(t *testing.T) {
@@ -485,4 +487,117 @@ func TestPipelineCacheJSONRoundTripAndInvalidEntries(t *testing.T) {
 			t.Fatalf("after cache repair (%q), whisper count = %d, want %d", invalid, got, wantCount)
 		}
 	}
+}
+
+func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed in PATH")
+	}
+
+	t.Run("cache_lifecycle", func(t *testing.T) {
+		fx := newPipelineFixture(t, 0, true)
+		baseArgs := []string{
+			fx.media,
+			"--start", "1",
+			"--end", "2.5",
+			"--model", fx.model,
+			"--whisper-cli", fx.whisper,
+			"--cache-dir", filepath.Join(fx.dir, "cache"),
+		}
+
+		out1 := mustRunCLI(t, baseArgs)
+		if got := readCount(t, fx.countFile); got != 1 {
+			t.Fatalf("after run 1, whisper count = %d, want 1", got)
+		}
+		var res1 Result
+		if err := json.Unmarshal([]byte(out1), &res1); err != nil {
+			t.Fatalf("run 1 stdout invalid JSON (%q): %v", out1, err)
+		}
+		if res1.File != fx.media || res1.Start != 1 || res1.End != 2.5 || res1.Text != "言いたかった" {
+			t.Errorf("run 1 unexpected result: %+v", res1)
+		}
+		if len(res1.Segments) != 2 || res1.Segments[0].Start != 1 || res1.Segments[0].End != 1.38 {
+			t.Errorf("run 1 unexpected segments: %+v", res1.Segments)
+		}
+
+		out2 := mustRunCLI(t, baseArgs)
+		if got := readCount(t, fx.countFile); got != 1 {
+			t.Fatalf("after cached run 2, whisper count = %d, want 1", got)
+		}
+		if out1 != out2 {
+			t.Errorf("cached stdout mismatch:\nrun1: %s\nrun2: %s", out1, out2)
+		}
+
+		noCacheArgs := append(slices.Clone(baseArgs), "--no-cache")
+		mustRunCLI(t, noCacheArgs)
+		if got := readCount(t, fx.countFile); got != 2 {
+			t.Fatalf("after --no-cache run 3, whisper count = %d, want 2", got)
+		}
+
+		future := time.Now().Add(10 * time.Second)
+		if err := os.Chtimes(fx.media, future, future); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+		mustRunCLI(t, baseArgs)
+		if got := readCount(t, fx.countFile); got != 3 {
+			t.Fatalf("after mtime change run 4, whisper count = %d, want 3", got)
+		}
+
+		writeTestWAV(t, fx.media, 16000, 16000*4)
+		if err := os.Chtimes(fx.media, future, future); err != nil {
+			t.Fatalf("restore mtime after size change: %v", err)
+		}
+		mustRunCLI(t, baseArgs)
+		if got := readCount(t, fx.countFile); got != 4 {
+			t.Fatalf("after size change run 5, whisper count = %d, want 4", got)
+		}
+	})
+
+	t.Run("omitted_end_uses_extracted_duration", func(t *testing.T) {
+		fx := newPipelineFixture(t, 0, false)
+		out := mustRunCLI(t, []string{
+			fx.media,
+			"--start", "0.5",
+			"--model", fx.model,
+			"--whisper-cli", fx.whisper,
+			"--cache-dir", filepath.Join(fx.dir, "cache"),
+		})
+		var res Result
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		if res.Start != 0.5 || res.End != 3.0 {
+			t.Errorf("Start/End = %v/%v, want 0.5/3.0", res.Start, res.End)
+		}
+	})
+
+	t.Run("start_past_eof_fails_with_empty_stdout", func(t *testing.T) {
+		fx := newPipelineFixture(t, 0, false)
+		var out, errBuf bytes.Buffer
+		args := []string{fx.media, "--start", "10", "--model", fx.model, "--whisper-cli", fx.whisper, "--no-cache"}
+		if code := run(args, nil, &out, &errBuf); code == 0 {
+			t.Fatalf("--start past EOF succeeded unexpectedly: stdout=%s", out.String())
+		}
+		if out.Len() != 0 {
+			t.Errorf("failure wrote to stdout: %q", out.String())
+		}
+		if errBuf.Len() == 0 {
+			t.Errorf("failure wrote nothing to stderr")
+		}
+	})
+
+	t.Run("failing_whisper_leaves_stdout_empty", func(t *testing.T) {
+		fx := newPipelineFixture(t, 2, false)
+		var out, errBuf bytes.Buffer
+		args := []string{fx.media, "--model", fx.model, "--whisper-cli", fx.whisper, "--no-cache"}
+		if code := run(args, nil, &out, &errBuf); code == 0 {
+			t.Fatalf("failing whisper-cli succeeded unexpectedly")
+		}
+		if out.Len() != 0 {
+			t.Errorf("failure wrote to stdout: %q", out.String())
+		}
+		if !strings.Contains(errBuf.String(), "simulated whisper failure") {
+			t.Errorf("stderr = %q, want stub error detail", errBuf.String())
+		}
+	})
 }
