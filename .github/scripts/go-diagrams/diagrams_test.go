@@ -819,3 +819,58 @@ func TestScopedNoChangedGoFilesViaCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptyOrIgnoredRepository(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"README.md":           "# No Go code\n",
+		"foo_test.go":         "package main\n",
+		".github/script.go":   "package main\nfunc main() {}\n",
+		".hidden/pkg.go":      "package hidden\n",
+		"vendor/dep/dep.go":   "package dep\n",
+		"testdata/fixture.go": "package fixture\n",
+		"node_modules/x/x.go": "package x\n",
+		"empty_mod/go.mod":    "module example.com/empty\n\ngo 1.22\n",
+		"empty_mod/a_test.go": "package empty\n",
+	})
+
+	stdout := mustRunCLI(t, []string{"-root", dir}, "")
+	if stdout != "{\"packages\":[]}\n" {
+		t.Errorf("expected {\"packages\":[]}\\n, got %q", stdout)
+	}
+}
+
+func TestCLIErrorOnInvalidRoot(t *testing.T) {
+	code, _, stderr := runCLI([]string{"-root", filepath.Join(t.TempDir(), "does-not-exist")}, "")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit code for missing root")
+	}
+	if stderr == "" {
+		t.Errorf("expected error message on stderr")
+	}
+}
+
+func TestCLIErrorOnInvalidChangedStdinJSON(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{name: "malformed json", input: `["a.go"`},
+		{name: "empty stdin", input: ``},
+		{name: "object instead of array", input: `{"files":[]}`},
+		{name: "null instead of array", input: `null`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runCLI([]string{"-root", dir, "-changed-stdin"}, tc.input)
+			if code != 1 {
+				t.Fatalf("expected exit 1, got %d (stdout: %s)", code, stdout)
+			}
+			if stderr == "" {
+				t.Errorf("expected error message on stderr")
+			}
+		})
+	}
+}
