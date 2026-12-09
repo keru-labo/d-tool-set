@@ -241,6 +241,85 @@ func RunWhisper(ctx context.Context, whisperCLI, modelPath, lang, wavPath, outPr
 	return parsed, nil
 }
 
+func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) {
+	info, err := os.Stat(cfg.MediaFile)
+	if err != nil {
+		return Result{}, fmt.Errorf("stat media file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return Result{}, fmt.Errorf("media path is not a regular file: %s", cfg.MediaFile)
+	}
+
+	var (
+		cache FileCache
+		key   string
+	)
+	if !cfg.NoCache {
+		key = ComputeCacheKey(CacheKeyInput{
+			File:    cfg.MediaFile,
+			Size:    info.Size(),
+			ModUnix: info.ModTime().UnixNano(),
+			Start:   cfg.Range.Start,
+			End:     cfg.Range.End,
+			Lang:    cfg.Lang,
+			Model:   cfg.ModelPath,
+		})
+		cache = FileCache{Dir: cfg.CacheDir}
+		data, ok, err := cache.Load(key)
+		if err != nil {
+			return Result{}, fmt.Errorf("load cache: %w", err)
+		}
+		if ok {
+			var res Result
+			if err := json.Unmarshal(data, &res); err == nil && res.File != "" {
+				if res.Segments == nil {
+					res.Segments = []Segment{}
+				}
+				return res, nil
+			}
+		}
+	}
+
+	tmpDir, err := os.MkdirTemp("", "transcribe-*")
+	if err != nil {
+		return Result{}, fmt.Errorf("create temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	wavPath := filepath.Join(tmpDir, "audio.wav")
+	if err := ExtractWAV(ctx, deps.FFmpegBin, cfg.MediaFile, wavPath, cfg.Range); err != nil {
+		return Result{}, err
+	}
+
+	wavDuration, err := ReadWAVDuration(wavPath)
+	if err != nil {
+		return Result{}, err
+	}
+
+	end := cfg.Range.Start + wavDuration
+	if cfg.Range.End != nil {
+		end = *cfg.Range.End
+	}
+
+	outPrefix := filepath.Join(tmpDir, "whisper")
+	raw, err := RunWhisper(ctx, cfg.WhisperCLI, cfg.ModelPath, cfg.Lang, wavPath, outPrefix)
+	if err != nil {
+		return Result{}, err
+	}
+
+	res := ConvertWhisperOutput(cfg.MediaFile, cfg.Range.Start, end, raw)
+	if !cfg.NoCache {
+		data, err := json.Marshal(res)
+		if err != nil {
+			return Result{}, fmt.Errorf("marshal cache: %w", err)
+		}
+		if err := cache.Save(key, append(data, '\n')); err != nil {
+			return Result{}, fmt.Errorf("save cache: %w", err)
+		}
+	}
+	return res, nil
+}
+
 func withLibraryPath(env []string, dirs ...string) []string {
 	var updated []string
 	idx := -1
