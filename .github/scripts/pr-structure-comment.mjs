@@ -1,7 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const GO_DIAGRAMS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'go-diagrams');
 
 export const COMMENT_MARKER = '<!-- pr-structure-diagram -->';
 
@@ -281,8 +284,85 @@ export function renderStackDiagram(openPrs, currentPrNumber, defaultBranch = 'ma
   return blocks.join('\n\n');
 }
 
-export function renderCommentBody({ treeHtml, stackText }) {
-  return [
+export function formatCycle(cycle) {
+  if (!Array.isArray(cycle) || cycle.length === 0) {
+    return '';
+  }
+  if (cycle.length === 2) {
+    return `\`${cycle[0]}\` ⇄ \`${cycle[1]}\``;
+  }
+  return [...cycle, cycle[0]].map((file) => `\`${file}\``).join(' → ');
+}
+
+function renderMermaidBlock(diagram) {
+  return ['```mermaid', diagram.trim(), '```'].join('\n');
+}
+
+function renderCycleBlock(cycles) {
+  if (!Array.isArray(cycles) || cycles.length === 0) {
+    return '';
+  }
+  if (cycles.length === 1) {
+    return `循環依存を検出: ${formatCycle(cycles[0])}`;
+  }
+  return ['循環依存を検出:', ...cycles.map((cycle) => `- ${formatCycle(cycle)}`)].join('\n');
+}
+
+export function renderGoDiagramSections(goReport) {
+  if (!goReport || !Array.isArray(goReport.packages) || goReport.packages.length === 0) {
+    return '';
+  }
+
+  const { packages } = goReport;
+  const sections = [];
+
+  if (packages.length === 1) {
+    const [pkg] = packages;
+    const depBlocks = [
+      '## ファイル依存関係',
+      `対象: \`${pkg.dir}\``,
+      renderMermaidBlock(pkg.depGraph ?? ''),
+    ];
+    const cycleBlock = renderCycleBlock(pkg.cycles);
+    if (cycleBlock) {
+      depBlocks.push(cycleBlock);
+    }
+    sections.push(depBlocks.join('\n\n'));
+
+    const classDiagram = typeof pkg.classDiagram === 'string' ? pkg.classDiagram.trim() : '';
+    if (classDiagram) {
+      sections.push(['## 型の図', renderMermaidBlock(classDiagram)].join('\n\n'));
+    }
+
+    return sections.join('\n\n');
+  }
+
+  const depBlocks = ['## ファイル依存関係'];
+  for (const pkg of packages) {
+    depBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.depGraph ?? ''));
+    const cycleBlock = renderCycleBlock(pkg.cycles);
+    if (cycleBlock) {
+      depBlocks.push(cycleBlock);
+    }
+  }
+  sections.push(depBlocks.join('\n\n'));
+
+  const packagesWithClasses = packages.filter(
+    (pkg) => typeof pkg.classDiagram === 'string' && pkg.classDiagram.trim().length > 0,
+  );
+  if (packagesWithClasses.length > 0) {
+    const classBlocks = ['## 型の図'];
+    for (const pkg of packagesWithClasses) {
+      classBlocks.push(`### \`${pkg.dir}\``, renderMermaidBlock(pkg.classDiagram));
+    }
+    sections.push(classBlocks.join('\n\n'));
+  }
+
+  return sections.join('\n\n');
+}
+
+export function renderCommentBody({ treeHtml, stackText, goReport }) {
+  const base = [
     COMMENT_MARKER,
     '',
     '## PR スタック',
@@ -298,6 +378,9 @@ export function renderCommentBody({ treeHtml, stackText }) {
     '',
     '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー / [D] 削除',
   ].join('\n');
+
+  const goSections = renderGoDiagramSections(goReport);
+  return goSections ? `${base}\n\n${goSections}` : base;
 }
 
 export function findExistingComment(comments, marker = COMMENT_MARKER) {
@@ -355,6 +438,27 @@ function readTrackedFiles() {
     maxBuffer: 64 * 1024 * 1024,
   });
   return stdout.split('\0').filter(Boolean);
+}
+
+export function collectGoDiagrams(rootDir = process.cwd()) {
+  const stdout = execFileSync('go', ['run', '.', '-root', rootDir], {
+    cwd: GO_DIAGRAMS_DIR,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(`Invalid JSON output from go-diagrams: ${error.message}`);
+  }
+
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.packages)) {
+    throw new Error('Invalid go-diagrams output: expected an object with a packages array');
+  }
+
+  return parsed;
 }
 
 function parseNextLink(linkHeader) {
@@ -420,6 +524,7 @@ async function main() {
 
   const { currentPr, prUrl, defaultBranch } = readEventContext(eventPath, repository, serverUrl);
   const trackedFiles = readTrackedFiles();
+  const goReport = collectGoDiagrams();
 
   const [rawPrFiles, rawOpenPrs, rawComments] = await Promise.all([
     fetchPaginated(
@@ -444,7 +549,7 @@ async function main() {
     changedFileMap,
   );
   const stackText = renderStackDiagram(openPrs, currentPr.number, defaultBranch);
-  const body = renderCommentBody({ treeHtml, stackText });
+  const body = renderCommentBody({ treeHtml, stackText, goReport });
 
   const existing = findExistingComment(rawComments, COMMENT_MARKER);
   if (existing && existing.body === body) {
