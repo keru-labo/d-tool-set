@@ -54,3 +54,128 @@ func assertBalancedTildes(t *testing.T, diagram string) {
 		}
 	}
 }
+
+func TestClassDiagramAndMermaidTypeFormatting(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module example.com/structs\n\ngo 1.22\n",
+		"types.go": `package sample
+
+type Box[T any] struct {
+	Value T
+}
+
+type Pair[K comparable, V any] struct {
+	Key K
+	Val V
+}
+
+type Base struct {
+	id int
+}
+
+type Item struct {
+	Name string
+}
+
+type Event struct {
+	Code int
+}
+
+type Payload struct {
+	Raw [4]byte
+}
+
+type Container struct {
+	*Base
+	Items    []Item
+	ByKey    map[string]*Item
+	Events   <-chan Event
+	Out      chan<- Event
+	Bi       chan Event
+	Wrapped  Box[Item]
+	Mapped   Pair[string, Item]
+	Meta     interface{}
+	Reader   interface{ Read([]byte) (int, error) }
+	Inline   struct{ X int }
+	OnNotify func(p Payload) error
+	count    int
+}
+
+func (c Container) Count() int {
+	return c.count
+}
+
+func (c *Container) Reset() {}
+`,
+		"methods.go": `package sample
+
+func (c *Container) Emit(e Event) (Payload, bool, error) {
+	return Payload{}, false, nil
+}
+
+func (c *Container) Clone() *Container {
+	return c
+}
+`,
+	})
+
+	report, err := GenerateReport(dir)
+	if err != nil {
+		t.Fatalf("GenerateReport failed: %v", err)
+	}
+	if len(report.Packages) != 1 {
+		t.Fatalf("expected 1 package, got %d", len(report.Packages))
+	}
+	pkg := report.Packages[0]
+	if pkg.Dir != "." {
+		t.Errorf("expected dir '.', got %q", pkg.Dir)
+	}
+
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["methods.go"]`,
+		`    f1["types.go"]`,
+		`    f0 -->|"Container, Event, Payload"| f1`,
+	}, "\n")
+	if pkg.DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
+	}
+
+	assertBalancedTildes(t, pkg.ClassDiagram)
+
+	for _, wantLine := range []string{
+		"classDiagram",
+		"    class Container {",
+		"        +*Base Base",
+		"        +Item[] Items",
+		"        +map~string, *Item~ ByKey",
+		"        +chan~Event~ Events",
+		"        +chan~Event~ Out",
+		"        +chan~Event~ Bi",
+		"        +Box~Item~ Wrapped",
+		"        +Pair~string, Item~ Mapped",
+		"        +any Meta",
+		"        +interface Reader",
+		"        +struct Inline",
+		"        +func OnNotify",
+		"        -int count",
+		"        +Clone() *Container",
+		"        +Count() int",
+		"        +Emit(e Event) Payload, bool, error",
+		"        +Reset()",
+		"    class Payload {",
+		"        +byte[4] Raw",
+		"    Container *-- Base",
+		"    Container *-- Box",
+		"    Container *-- Event",
+		"    Container *-- Item",
+		"    Container *-- Pair",
+		"    Container ..> Event : Emit",
+		"    Container ..> Payload : Emit, OnNotify",
+	} {
+		if !strings.Contains(pkg.ClassDiagram, wantLine) {
+			t.Errorf("ClassDiagram missing line %q:\n%s", wantLine, pkg.ClassDiagram)
+		}
+	}
+}
