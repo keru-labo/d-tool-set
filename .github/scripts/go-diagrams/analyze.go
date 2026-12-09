@@ -589,3 +589,69 @@ func sanitizeClassIdent(s string) string {
 	}
 	return string(b)
 }
+
+type scopeStack struct {
+	frames []map[string]struct{}
+}
+
+func (s *scopeStack) push() {
+	s.frames = append(s.frames, nil)
+}
+
+func (s *scopeStack) pop() {
+	s.frames = s.frames[:len(s.frames)-1]
+}
+
+func (s *scopeStack) declare(name string) {
+	if name == "" || name == "_" || len(s.frames) == 0 {
+		return
+	}
+	top := len(s.frames) - 1
+	if s.frames[top] == nil {
+		s.frames[top] = make(map[string]struct{})
+	}
+	s.frames[top][name] = struct{}{}
+}
+
+func (s *scopeStack) declareFields(fields *ast.FieldList) {
+	if fields == nil {
+		return
+	}
+	for _, f := range fields.List {
+		for _, name := range f.Names {
+			if name != nil {
+				s.declare(name.Name)
+			}
+		}
+	}
+}
+
+func (s *scopeStack) isShadowed(name string) bool {
+	for i := len(s.frames) - 1; i >= 0; i-- {
+		if _, ok := s.frames[i][name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+type edgeKey struct {
+	from string
+	to   string
+}
+
+type refWalker struct {
+	pkg      *analyzedPkg
+	file     *analyzedFile
+	scopes   scopeStack
+	edgeSyms map[edgeKey]map[string]struct{}
+}
+
+func sortedKeys(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
