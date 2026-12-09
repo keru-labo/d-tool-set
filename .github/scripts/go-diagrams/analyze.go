@@ -1545,3 +1545,60 @@ func formatTypeExpr(expr ast.Expr, inGeneric bool) string {
 		return "any"
 	}
 }
+
+func formatArrayLen(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		return e.Value
+	case *ast.Ellipsis:
+		return "..."
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return formatTypeExpr(e.X, true) + "." + e.Sel.Name
+	case *ast.BinaryExpr:
+		return formatArrayLen(e.X) + e.Op.String() + formatArrayLen(e.Y)
+	default:
+		return "N"
+	}
+}
+
+func formatParams(fields *ast.FieldList) string {
+	if fields == nil || len(fields.List) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, f := range fields.List {
+		t := formatType(f.Type)
+		if len(f.Names) == 0 {
+			parts = append(parts, t)
+			continue
+		}
+		for _, name := range f.Names {
+			parts = append(parts, sanitizeMermaidType(name.Name)+" "+t)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatReturns(fields *ast.FieldList) string {
+	if fields == nil || len(fields.List) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, f := range fields.List {
+		t := formatType(f.Type)
+		if len(f.Names) <= 1 {
+			parts = append(parts, t)
+			continue
+		}
+		for range f.Names {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func sanitizeMermaidType(s string) string {
+	return strings.TrimSpace(mermaidTypeReplacer.Replace(s))
+}
