@@ -1,25 +1,31 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   COMMENT_MARKER,
+  GO_DIAGRAM_SCOPE_NOTE,
   buildChangedFileMap,
   buildDiffAnchor,
   buildDiffUrl,
   buildFileTree,
+  collectGoDiagrams,
   findExistingComment,
+  formatCycle,
   normalizePullRequest,
   readEventContext,
   renderCommentBody,
   renderFileTree,
+  renderGoDiagramSections,
   renderStackDiagram,
 } from './pr-structure-comment.mjs';
 
 const REPO = 'keru-labo/d-tool-set';
 const PR_URL = `https://github.com/${REPO}/pull/5`;
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 test('buildDiffAnchor and buildDiffUrl compute SHA-256 diff anchors and normalize slashes', () => {
   assert.equal(
@@ -460,3 +466,31 @@ test('readEventContext extracts pr.html_url, falls back to serverUrl when missin
   );
   assert.throws(() => readEventContext(missingNumberPath, REPO), Error);
 });
+
+test('formatCycle formats 2-node mutual cycles, 3+-node cycles as plain backticks, and handles empty input', () => {
+  assert.equal(formatCycle(['cache.go', 'pipeline.go']), '`cache.go` ⇄ `pipeline.go`');
+  assert.equal(formatCycle(['a.go', 'b.go', 'c.go']), '`a.go` → `b.go` → `c.go` → `a.go`');
+  assert.equal(formatCycle([]), '');
+  assert.equal(formatCycle(null), '');
+});
+
+test('renderCommentBody hides Go sections when goReport is undefined, null, or has no packages with depGraph', () => {
+  const baseArgs = {
+    stackText: 'main ──▶ #5 (pr-diagram-workflow) ◀ このPR',
+    treeHtml: '.\n└── README.md',
+  };
+  const withoutReport = renderCommentBody(baseArgs);
+
+  for (const goReport of [
+    undefined,
+    null,
+    { packages: [] },
+    { packages: [{ dir: 'pkg/empty', depGraph: '   ', classDiagram: '', cycles: [] }] },
+  ]) {
+    assert.equal(renderGoDiagramSections(goReport), '');
+    assert.equal(renderCommentBody({ ...baseArgs, goReport }), withoutReport);
+  }
+  assert.equal(withoutReport.includes('## ファイル依存関係'), false);
+  assert.equal(withoutReport.includes('## 型の図'), false);
+});
+
