@@ -342,3 +342,90 @@ func TestEmptyStructRendersCompactClassLine(t *testing.T) {
 		t.Errorf("ClassDiagram =\n%s\nwant:\n%s", report.Packages[0].ClassDiagram, wantClass)
 	}
 }
+
+func TestSamePackageDepsAndShadowingImmunity(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module example.com/shadow\n\ngo 1.22\n",
+		"symbols.go": `package shadow
+
+const (
+	LocalVar = 1
+	ParamSym = 2
+	ResultSym = 3
+	RangeSym = 4
+	SwitchSym = 5
+	FieldSym = 6
+	LabelSym = 7
+	RealRef1 = 8
+	RealRef2 = 9
+	RealRef3 = 10
+	RealRef4 = 11
+	RealRef5 = 12
+	RealRef6 = 13
+)
+
+func fmt() {}
+`,
+		"shadowed.go": `package shadow
+
+import "fmt"
+
+type Holder struct {
+	FieldSym int
+}
+
+func onlyShadowed(ParamSym int, items []int, x any) (ResultSym int) {
+	LocalVar := 42
+	_ = LocalVar
+	_ = ParamSym
+	ResultSym = 1
+
+	for RangeSym := range items {
+		_ = RangeSym
+	}
+
+	switch SwitchSym := x.(type) {
+	case int:
+		_ = SwitchSym
+	}
+
+	h := Holder{FieldSym: 10}
+	_ = h.FieldSym
+
+LabelSym:
+	for i := 0; i < 1; i++ {
+		break LabelSym
+	}
+
+	_, _ = fmt.Println("stdlib import shadows package symbol")
+	return ResultSym
+}
+`,
+		"caller.go": `package shadow
+
+func useMany() int {
+	return RealRef1 + RealRef2 + RealRef3 + RealRef4 + RealRef5 + RealRef6
+}
+`,
+	})
+
+	report, err := GenerateReport(dir)
+	if err != nil {
+		t.Fatalf("GenerateReport failed: %v", err)
+	}
+	if len(report.Packages) != 1 {
+		t.Fatalf("expected 1 package, got %d", len(report.Packages))
+	}
+
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["caller.go"]`,
+		`    f1["shadowed.go"]`,
+		`    f2["symbols.go"]`,
+		`    f0 -->|"RealRef1, RealRef2, RealRef3, RealRef4, ... (+2)"| f2`,
+	}, "\n")
+	if report.Packages[0].DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", report.Packages[0].DepGraph, wantDepGraph)
+	}
+}
