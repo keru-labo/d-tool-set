@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1055,6 +1056,130 @@ func (w *refWalker) handleIdent(name string) {
 			}
 		}
 	}
+}
+
+func detectCycles(nodes []string, edges []depEdge) [][]string {
+	n := len(nodes)
+	if n < 2 || len(edges) == 0 {
+		return [][]string{}
+	}
+
+	idxByNode := make(map[string]int, n)
+	for i, name := range nodes {
+		idxByNode[name] = i
+	}
+
+	adj := make([][]int, n)
+	for _, e := range edges {
+		u, okU := idxByNode[e.from]
+		v, okV := idxByNode[e.to]
+		if !okU || !okV || u == v {
+			continue
+		}
+		adj[u] = append(adj[u], v)
+	}
+	for u := range adj {
+		sort.Ints(adj[u])
+		adj[u] = slices.Compact(adj[u])
+	}
+
+	sccs := tarjanSCC(n, adj)
+	cycles := make([][]string, 0)
+	sccMark := make([]int, n)
+	blocked := make([]bool, n)
+	blockMap := make([][]int, n)
+	var stack []int
+
+	var unblock func(u int)
+	unblock = func(u int) {
+		blocked[u] = false
+		for len(blockMap[u]) > 0 {
+			w := blockMap[u][len(blockMap[u])-1]
+			blockMap[u] = blockMap[u][:len(blockMap[u])-1]
+			if blocked[w] {
+				unblock(w)
+			}
+		}
+	}
+
+	for sccIdx, scc := range sccs {
+		if len(scc) < 2 {
+			continue
+		}
+		sort.Ints(scc)
+		mark := sccIdx + 1
+		for _, v := range scc {
+			sccMark[v] = mark
+		}
+
+		for _, start := range scc {
+			if len(cycles) >= maxCycles {
+				break
+			}
+			for _, v := range scc {
+				blocked[v] = false
+				blockMap[v] = blockMap[v][:0]
+			}
+			stack = stack[:0]
+
+			var circuit func(v int) bool
+			circuit = func(v int) bool {
+				if len(cycles) >= maxCycles {
+					return false
+				}
+				found := false
+				stack = append(stack, v)
+				blocked[v] = true
+
+				for _, w := range adj[v] {
+					if sccMark[w] != mark || w < start {
+						continue
+					}
+					if w == start {
+						cycle := make([]string, len(stack))
+						for i, idx := range stack {
+							cycle[i] = nodes[idx]
+						}
+						cycles = append(cycles, cycle)
+						found = true
+						if len(cycles) >= maxCycles {
+							break
+						}
+					} else if !blocked[w] {
+						if circuit(w) {
+							found = true
+						}
+						if len(cycles) >= maxCycles {
+							break
+						}
+					}
+				}
+
+				if found {
+					unblock(v)
+				} else {
+					for _, w := range adj[v] {
+						if sccMark[w] != mark || w < start {
+							continue
+						}
+						blockMap[w] = append(blockMap[w], v)
+					}
+				}
+				stack = stack[:len(stack)-1]
+				return found
+			}
+
+			circuit(start)
+		}
+		if len(cycles) >= maxCycles {
+			break
+		}
+	}
+
+	sort.Slice(cycles, func(i, j int) bool {
+		return slices.Compare(cycles[i], cycles[j]) < 0
+	})
+	return cycles
 }
 
 func tarjanSCC(n int, adj [][]int) [][]int {
