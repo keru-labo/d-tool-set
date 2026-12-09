@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -155,4 +160,60 @@ func ReadWAVDuration(path string) (float64, error) {
 		return 0, fmt.Errorf("extracted audio is empty (start time may be past end of media)")
 	}
 	return float64(dataSize) / float64(byteRate), nil
+}
+
+func ExtractWAV(ctx context.Context, ffmpegBin, mediaFile, outWAV string, r TimeRange) error {
+	if ffmpegBin == "" {
+		ffmpegBin = "ffmpeg"
+	}
+	args := make([]string, 0, 20)
+	args = append(args, "-hide_banner", "-loglevel", "error", "-y")
+	if r.Start > 0 {
+		args = append(args, "-ss", strconv.FormatFloat(r.Start, 'f', -1, 64))
+	}
+	args = append(args, "-i", mediaFile)
+	if r.End != nil {
+		args = append(args, "-t", strconv.FormatFloat(*r.End-r.Start, 'f', -1, 64))
+	}
+	args = append(args, "-vn", "-sn", "-dn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", outWAV)
+
+	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("ffmpeg failed: %w: %s", err, msg)
+		}
+		return fmt.Errorf("ffmpeg failed: %w", err)
+	}
+	return nil
+}
+
+func withLibraryPath(env []string, dirs ...string) []string {
+	var updated []string
+	idx := -1
+	for i, kv := range env {
+		if val, ok := strings.CutPrefix(kv, "LD_LIBRARY_PATH="); ok {
+			idx = i
+			if val != "" {
+				updated = filepath.SplitList(val)
+			}
+			break
+		}
+	}
+	for _, d := range dirs {
+		if d != "" && !slices.Contains(updated, d) {
+			updated = append(updated, d)
+		}
+	}
+	entry := "LD_LIBRARY_PATH=" + strings.Join(updated, string(filepath.ListSeparator))
+	if idx >= 0 {
+		out := slices.Clone(env)
+		out[idx] = entry
+		return out
+	}
+	out := make([]string, len(env)+1)
+	copy(out, env)
+	out[len(env)] = entry
+	return out
 }
