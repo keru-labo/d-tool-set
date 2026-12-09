@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -461,4 +462,71 @@ func parseGroupPass1(g *moduleGroup) error {
 		}
 	}
 	return nil
+}
+
+func resolveGroupImports(g *moduleGroup) {
+	for _, pkg := range g.pkgs {
+		for _, f := range pkg.files {
+			for _, imp := range f.astFile.Imports {
+				impPath, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					continue
+				}
+				targetPkg := g.pkgByImportPath[impPath]
+				var explicit string
+				if imp.Name != nil {
+					explicit = imp.Name.Name
+				}
+
+				switch explicit {
+				case "_":
+					if targetPkg != nil && targetPkg != pkg {
+						f.blankImports = append(f.blankImports, targetPkg)
+					}
+				case ".":
+					if targetPkg != nil && targetPkg != pkg {
+						f.dotImports = append(f.dotImports, &internalImportRef{pkg: targetPkg})
+					}
+				default:
+					alias := explicit
+					if alias == "" {
+						if targetPkg != nil && targetPkg.pkgName != "" {
+							alias = targetPkg.pkgName
+						} else {
+							alias = defaultImportAlias(impPath)
+						}
+					}
+					if alias != "" {
+						f.allImportNames[alias] = struct{}{}
+						if targetPkg != nil && targetPkg != pkg {
+							f.internalImports[alias] = &internalImportRef{pkg: targetPkg}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func defaultImportAlias(impPath string) string {
+	base := path.Base(impPath)
+	if isVersionSegment(base) {
+		parent := path.Base(path.Dir(impPath))
+		if parent != "." && parent != "/" && parent != "" {
+			return parent
+		}
+	}
+	return base
+}
+
+func isVersionSegment(seg string) bool {
+	if len(seg) < 2 || seg[0] != 'v' {
+		return false
+	}
+	for i := 1; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
