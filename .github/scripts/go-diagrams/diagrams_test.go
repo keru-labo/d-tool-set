@@ -744,3 +744,78 @@ func TestScopedCycleDetection(t *testing.T) {
 		}
 	})
 }
+
+func TestScopedDotDirAndIgnoredDirs(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".github/tool/go.mod": "module example.com/gh\n\ngo 1.22\n",
+		".github/tool/a.go":   "package tool\n\nfunc A() { B() }\n",
+		".github/tool/b.go":   "package tool\n\nfunc B() {}\n",
+		".github/tool/c.go":   "package tool\n\nfunc C() {}\n",
+		".hidden/secret.go":   "package hidden\n\nfunc S() {}\n",
+		"vendor/dep/dep.go":   "package dep\n\nfunc Dep() {}\n",
+		"testdata/fix.go":     "package fix\n\nfunc Fix() {}\n",
+		"node_modules/x/x.go": "package x\n\nfunc X() {}\n",
+		".git/hooks/h.go":     "package hooks\n\nfunc H() {}\n",
+	})
+
+	report, err := GenerateScopedReport(dir, []string{
+		".github/tool/a.go",
+		"vendor/dep/dep.go",
+		"testdata/fix.go",
+		"node_modules/x/x.go",
+		".git/hooks/h.go",
+		"../outside.go",
+	})
+	if err != nil {
+		t.Fatalf("GenerateScopedReport failed: %v", err)
+	}
+	if len(report.Packages) != 1 {
+		t.Fatalf("expected 1 package (.github/tool), got %+v", report.Packages)
+	}
+	pkg := report.Packages[0]
+	if pkg.Dir != ".github/tool" {
+		t.Errorf("Dir = %q, want %q", pkg.Dir, ".github/tool")
+	}
+	wantDepGraph := strings.Join([]string{
+		`graph LR`,
+		`    f0["a.go"]`,
+		`    f1["b.go [影響]"]`,
+		`    f0 -->|"B"| f1`,
+	}, "\n")
+	if pkg.DepGraph != wantDepGraph {
+		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
+	}
+}
+
+func TestScopedNoChangedGoFilesViaCLI(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod":              "module example.com/sample\n\ngo 1.22\n",
+		"main.go":             "package main\n\nfunc main() {}\n",
+		"main_test.go":        "package main\n",
+		"README.md":           "# hi\n",
+		"vendor/dep/dep.go":   "package dep\n",
+		"testdata/fixture.go": "package fixture\n",
+	})
+
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty list", input: `[]`},
+		{name: "only README", input: `["README.md"]`},
+		{name: "only test file", input: `["main_test.go"]`},
+		{name: "only ignored dirs", input: `["vendor/dep/dep.go","testdata/fixture.go",".git/a.go","node_modules/x/a.go"]`},
+		{name: "only deleted nonexistent go file", input: `["deleted.go",".github/scripts/go-diagrams/missing.go"]`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout := mustRunCLI(t, []string{"-root", dir, "-changed-stdin"}, tc.input)
+			if stdout != "{\"packages\":[]}\n" {
+				t.Errorf("stdout = %q, want {\"packages\":[]}\\n", stdout)
+			}
+		})
+	}
+}
