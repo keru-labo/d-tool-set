@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {
   COMMENT_MARKER,
   GO_CLASS_COMMENT_MARKER,
+  GO_CLASS_DIAGRAM_SCOPE_NOTE,
   GO_DEP_COMMENT_MARKER,
   GO_DIAGRAM_SCOPE_NOTE,
   LEGACY_GO_DIAGRAM_COMMENT_MARKER,
@@ -536,6 +537,7 @@ test('renderGoDepCommentBody and renderGoClassCommentBody render single-package 
       GO_CLASS_COMMENT_MARKER,
       '## 型の図',
       '対象: `tools/sample`',
+      GO_CLASS_DIAGRAM_SCOPE_NOTE,
       '```mermaid\nclassDiagram\n    class Flags {\n        +bool Verbose\n    }\n```',
     ].join('\n\n'),
   );
@@ -773,8 +775,8 @@ test('fixture integration: scoped Go diagrams include only diff + 1-hop and repo
     writeFixtureFiles(dir, {
       'chain/go.mod': 'module example.com/chain\n\ngo 1.22\n',
       'chain/caller.go': 'package chain\n\ntype Caller struct { Target Target }\nfunc Call() { RunTarget() }\n',
-      'chain/target.go': 'package chain\n\ntype Target struct { Dep Dep }\nfunc RunTarget() { RunDep() }\n',
-      'chain/dep.go': 'package chain\n\ntype Dep struct { Far Far }\nfunc RunDep() { RunFar() }\n',
+      'chain/target.go': 'package chain\n\ntype Target struct { Dep Dep }\nfunc (t *Target) Use(a DepArg) DepArg { return a }\nfunc RunTarget() { RunDep() }\n',
+      'chain/dep.go': 'package chain\n\ntype Dep struct { Far Far }\ntype DepArg struct { ID int }\ntype DepHelper struct { Raw string }\nfunc RunDep() { RunFar() }\n',
       'chain/far.go': 'package chain\n\ntype Far struct { Value int }\nfunc RunFar() {}\n',
       'chain/unrelated.go': 'package chain\n\ntype Unrelated struct { Note string }\n',
       'cyclepkg/go.mod': 'module example.com/cyclepkg\n\ngo 1.22\n',
@@ -792,10 +794,10 @@ test('fixture integration: scoped Go diagrams include only diff + 1-hop and repo
     for (const unwanted of ['far.go', 'unrelated.go', '循環依存を検出']) {
       assert.equal(depBody.includes(unwanted), false);
     }
-    for (const want of ['class Caller {', 'class Target {', 'class Dep {']) {
+    for (const want of [GO_CLASS_DIAGRAM_SCOPE_NOTE, 'class Target {', 'class Dep {', 'class DepArg {']) {
       assert.equal(classBody.includes(want), true);
     }
-    for (const unwanted of ['class Far', 'class Unrelated']) {
+    for (const unwanted of ['class Caller', 'class DepHelper', 'class Far', 'class Unrelated']) {
       assert.equal(classBody.includes(unwanted), false);
     }
 
@@ -839,4 +841,9 @@ test('real-repo integration renders separate dep and class comments without nest
   assert.equal(goDiagClass.split('```mermaid').length - 1, 1);
   assert.equal(goDiagClass.includes('map~edgeKey, map[string]struct~ edgeSyms'), true);
   assert.equal(goDiagClass.includes('~~'), false);
+
+  const renderOnly = collectGoDiagrams(REPO_ROOT, ['.github/scripts/go-diagrams/render.go']);
+  const renderOnlyDep = renderGoDepCommentBody(renderOnly);
+  assert.ok(renderOnlyDep?.includes('["analyze.go [影響]"]'));
+  assert.equal(renderGoClassCommentBody(renderOnly), null);
 });

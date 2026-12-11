@@ -436,13 +436,14 @@ func TestCycleDetection(t *testing.T) {
 }
 
 func TestScopedOneHopChainAndStructFiltering(t *testing.T) {
-	report := mustGenerateScopedReport(t, map[string]string{
+	files := map[string]string{
 		"pkg/go.mod": "module example.com/chain\n\ngo 1.22\n",
 		"pkg/a.go":   "package chain\n\ntype A struct { B B }\nfunc RunA() { RunB() }\n",
-		"pkg/b.go":   "package chain\n\ntype B struct { C C }\ntype BExtra struct { X int }\nfunc RunB() { RunC() }\n",
-		"pkg/c.go":   "package chain\n\ntype C struct { D D }\nfunc (c *C) Kept() {}\nfunc (c *C) ToOutOfScope() D { return D{} }\nfunc RunC() { RunD() }\n",
-		"pkg/d.go":   "package chain\n\ntype D struct { Val int }\nfunc (c *C) OmittedMethod() D { return D{} }\nfunc RunD() {}\n",
-	}, []string{"./pkg\\b.go"})
+		"pkg/b.go":   "package chain\n\ntype B struct { C C }\ntype BExtra struct { X int }\nfunc (b *B) Do(a Arg) Ret { return Ret{} }\nfunc RunB() { RunC() }\n",
+		"pkg/c.go":   "package chain\n\ntype C struct { D D }\ntype CHelper struct { V int }\ntype Arg struct { R Ret }\ntype Ret struct { OK bool }\nfunc (c *C) ToOutOfScope() D { return D{} }\nfunc RunC() { RunD() }\n",
+		"pkg/d.go":   "package chain\n\ntype D struct { Val int }\nfunc RunD() {}\n",
+	}
+	report := mustGenerateScopedReport(t, files, []string{"./pkg\\b.go"})
 
 	if len(report.Packages) != 1 || report.Packages[0].Dir != "pkg" {
 		t.Fatalf("unexpected packages: %+v", report.Packages)
@@ -455,16 +456,111 @@ func TestScopedOneHopChainAndStructFiltering(t *testing.T) {
 		`    f1["b.go"]`,
 		`    f2["c.go [影響]"]`,
 		`    f0 -->|"B, RunB"| f1`,
-		`    f1 -->|"C, RunC"| f2`,
+		`    f1 -->|"Arg, C, Ret, RunC"| f2`,
 	}, "\n")
 	if pkg.DepGraph != wantDepGraph {
 		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
 	}
 	assertContainsAll(t, "ClassDiagram", pkg.ClassDiagram,
-		"class A {", "class B {", "class BExtra {", "class C {",
-		"+Kept()", "+ToOutOfScope() D", "A *-- B", "B *-- C",
+		"class B {", "class BExtra {", "class C {", "class Arg {", "class Ret {",
+		"B *-- C", "Arg *-- Ret", "B ..> Arg : Do", "B ..> Ret : Do",
 	)
-	assertContainsNone(t, "ClassDiagram", pkg.ClassDiagram, "class D", "OmittedMethod", "C *-- D", "C ..> D")
+	assertContainsNone(t, "ClassDiagram", pkg.ClassDiagram,
+		"class A {", "class CHelper", "class D", "A *-- B", "C *-- D", "C ..> D",
+	)
+
+	files["pkg/e.go"] = "package chain\n\nfunc OnlyFunc() { RunB() }\n"
+	noStruct := mustGenerateScopedReport(t, files, []string{"pkg/e.go"}).Packages[0]
+	assertContainsAll(t, "DepGraph", noStruct.DepGraph, `["e.go"]`, `["b.go [影響]"]`)
+	if noStruct.ClassDiagram != "" {
+		t.Errorf("expected empty ClassDiagram, got:\n%s", noStruct.ClassDiagram)
+	}
+}
+
+func TestScopedStructSameNameAcrossPackages(t *testing.T) {
+	files := map[string]string{
+		"go.mod": "module example.com/dup\n\ngo 1.22\n",
+		"root.go": `package app
+
+import sub "example.com/dup/app"
+
+type Item struct {
+	Sub     sub.Item
+	RootDep RootDep
+}
+type RootDep struct { V int }
+`,
+		"app/item.go":  "package app\n\ntype Item struct { SubDep SubDep }\ntype SubDep struct { V int }\n",
+		"other/ext.go": "package other\n\ntype Extra struct { V int }\n",
+	}
+
+	subOnly := mustGenerateScopedReport(t, files, []string{"app/item.go"}).Packages[0].ClassDiagram
+	assertContainsAll(t, "subOnly ClassDiagram", subOnly,
+		"class app_Item_2 {", "class app_SubDep {", "app_Item_2 *-- app_SubDep",
+	)
+	assertContainsNone(t, "subOnly ClassDiagram", subOnly,
+		"class app_Item {", "class app_RootDep", "class other_Extra", "app_Item *--",
+	)
+
+	rootOnly := mustGenerateScopedReport(t, files, []string{"root.go"}).Packages[0].ClassDiagram
+	assertContainsAll(t, "rootOnly ClassDiagram", rootOnly,
+		"class app_Item {", "class app_Item_2 {", "class app_RootDep {",
+		"app_Item *-- app_Item_2", "app_Item *-- app_RootDep",
+	)
+	assertContainsNone(t, "rootOnly ClassDiagram", rootOnly,
+		"class app_SubDep", "class other_Extra", "app_Item_2 *-- app_SubDep",
+	)
+}
+
+func TestScopedStructGenericTypeParamShadowing(t *testing.T) {
+	files := map[string]string{
+		"go.mod":   "module example.com/gen\n\ngo 1.22\n",
+		"types.go": "package gen\n\ntype Item struct { ID int }\ntype Shadow struct { X int }\ntype Real struct { OK bool }\ntype Keep struct { V int }\n",
+		"box.go": `package gen
+
+type Box[Item any] struct {
+	Val Item
+	Fn  func(Item) Real
+}
+
+func (b *Box[Shadow]) Use(s Shadow) Real { return Real{} }
+`,
+		"holder.go": `package gen
+
+type Holder[Keep any] struct { Val Keep }
+
+func (h *Holder[T]) Use(k Keep) T { return h.Val }
+`,
+	}
+
+	boxCD := mustGenerateScopedReport(t, files, []string{"box.go"}).Packages[0].ClassDiagram
+	assertContainsAll(t, "box ClassDiagram", boxCD, "class Box {", "class Real {", "Box ..> Real : Fn, Use")
+	assertContainsNone(t, "box ClassDiagram", boxCD, "class Item", "class Shadow", "Box *-- Item", "Box ..> Item", "Box ..> Shadow")
+
+	holderCD := mustGenerateScopedReport(t, files, []string{"holder.go"}).Packages[0].ClassDiagram
+	assertContainsAll(t, "holder ClassDiagram", holderCD, "class Holder {", "class Keep {", "Holder ..> Keep : Use")
+	assertContainsNone(t, "holder ClassDiagram", holderCD, "Holder *-- Keep")
+}
+
+func TestScopedStructEmbeddedFuncRefAndMethodAndWrappers(t *testing.T) {
+	files := map[string]string{
+		"go.mod":        "module example.com/refs\n\ngo 1.22\n",
+		"seed.go":       "package refs\n\ntype Seed struct {\n\tBox[func(Payload) error]\n\tP *PtrT\n\tS []SliceT\n\tM map[MapK]MapV\n\tF func(FnArg) FnRet\n}\n",
+		"seed_extra.go": "package refs\n\nfunc (s *Seed) Call(a MethodArg) MethodRet { return MethodRet{} }\n",
+		"targets.go":    "package refs\n\ntype Box[T any] struct { Val T }\ntype Payload struct { Raw int }\ntype PtrT struct { V int }\ntype SliceT struct { V int }\ntype MapK struct { V int }\ntype MapV struct { V int }\ntype FnArg struct { V int }\ntype FnRet struct { V int }\ntype MethodArg struct { V int }\ntype MethodRet struct { V int }\ntype Unref struct { V int }\n",
+	}
+
+	cd := mustGenerateScopedReport(t, files, []string{"seed.go"}).Packages[0].ClassDiagram
+	assertContainsAll(t, "ClassDiagram", cd,
+		"class Seed {", "class Box {", "class Payload {",
+		"class PtrT {", "class SliceT {", "class MapK {", "class MapV {",
+		"class FnArg {", "class FnRet {", "class MethodArg {", "class MethodRet {",
+		"Seed *-- Box", "Seed ..> Payload : Box",
+		"Seed *-- PtrT", "Seed *-- SliceT", "Seed *-- MapK", "Seed *-- MapV",
+		"Seed ..> FnArg : F", "Seed ..> FnRet : F",
+		"Seed ..> MethodArg : Call", "Seed ..> MethodRet : Call",
+	)
+	assertContainsNone(t, "ClassDiagram", cd, "class Unref")
 }
 
 func TestScopedCycleDetection(t *testing.T) {
