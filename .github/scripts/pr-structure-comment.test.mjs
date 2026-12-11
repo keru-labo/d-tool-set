@@ -1,25 +1,38 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   COMMENT_MARKER,
+  GO_CLASS_COMMENT_MARKER,
+  GO_DEP_COMMENT_MARKER,
+  GO_DIAGRAM_SCOPE_NOTE,
+  LEGACY_GO_DIAGRAM_COMMENT_MARKER,
   buildChangedFileMap,
   buildDiffAnchor,
   buildDiffUrl,
   buildFileTree,
+  collectGoDiagrams,
   findExistingComment,
+  formatCycle,
   normalizePullRequest,
+  planCommentAction,
+  planCommentActions,
   readEventContext,
   renderCommentBody,
   renderFileTree,
+  renderGoClassCommentBody,
+  renderGoDepCommentBody,
   renderStackDiagram,
+  syncPrComments,
 } from './pr-structure-comment.mjs';
 
 const REPO = 'keru-labo/d-tool-set';
 const PR_URL = `https://github.com/${REPO}/pull/5`;
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 test('buildDiffAnchor and buildDiffUrl compute SHA-256 diff anchors and normalize slashes', () => {
   assert.equal(
@@ -306,6 +319,11 @@ test('renderCommentBody starts with hidden marker, wraps tree in pre/code, keeps
   assert.equal(body, expected);
   assert.equal(body.startsWith(`${COMMENT_MARKER}\n`), true);
   assert.equal(body.includes('## 変更ファイル'), false);
+  assert.equal(body.includes(GO_DEP_COMMENT_MARKER), false);
+  assert.equal(body.includes(GO_CLASS_COMMENT_MARKER), false);
+  assert.equal(body.includes(LEGACY_GO_DIAGRAM_COMMENT_MARKER), false);
+  assert.equal(body.includes('## ファイル依存関係'), false);
+  assert.equal(body.includes('## 型の図'), false);
 });
 
 test('findExistingComment locates matching comment, prefers github-actions[bot], and returns null when absent', () => {
@@ -459,4 +477,366 @@ test('readEventContext extracts pr.html_url, falls back to serverUrl when missin
     }),
   );
   assert.throws(() => readEventContext(missingNumberPath, REPO), Error);
+});
+
+test('formatCycle formats 2-node, 3+-node, and empty cycles', () => {
+  assert.equal(formatCycle(['cache.go', 'pipeline.go']), '`cache.go` ⇄ `pipeline.go`');
+  assert.equal(formatCycle(['a.go', 'b.go', 'c.go']), '`a.go` → `b.go` → `c.go` → `a.go`');
+  assert.equal(formatCycle([]), '');
+  assert.equal(formatCycle(null), '');
+});
+
+test('renderGoDepCommentBody and renderGoClassCommentBody return null when target diagrams are empty', () => {
+  for (const goReport of [
+    undefined,
+    null,
+    { packages: [] },
+    { packages: [{ dir: 'pkg/empty', depGraph: '   ', classDiagram: '  ', cycles: [] }] },
+  ]) {
+    assert.equal(renderGoDepCommentBody(goReport), null);
+    assert.equal(renderGoClassCommentBody(goReport), null);
+  }
+});
+
+test('renderGoDepCommentBody and renderGoClassCommentBody render single-package and multi-package comments separately', () => {
+  const singleReport = {
+    packages: [
+      {
+        dir: 'tools/sample',
+        depGraph: 'graph LR\n    f0["a.go"]\n    f1["b.go [影響]"]\n    f0 -->|"B"| f1',
+        classDiagram: 'classDiagram\n    class Flags {\n        +bool Verbose\n    }',
+        cycles: [
+          ['a.go', 'b.go'],
+          ['a.go', 'b.go', 'c.go'],
+        ],
+      },
+    ],
+  };
+
+  const depBody = renderGoDepCommentBody(singleReport);
+  assert.equal(
+    depBody,
+    [
+      GO_DEP_COMMENT_MARKER,
+      '## ファイル依存関係',
+      '対象: `tools/sample`',
+      GO_DIAGRAM_SCOPE_NOTE,
+      '```mermaid\ngraph LR\n    f0["a.go"]\n    f1["b.go [影響]"]\n    f0 -->|"B"| f1\n```',
+      '循環依存を検出:\n- `a.go` ⇄ `b.go`\n- `a.go` → `b.go` → `c.go` → `a.go`',
+    ].join('\n\n'),
+  );
+  assert.equal(depBody.includes(COMMENT_MARKER), false);
+  assert.equal(depBody.includes(GO_CLASS_COMMENT_MARKER), false);
+  assert.equal(depBody.includes('## 型の図'), false);
+
+  const classBody = renderGoClassCommentBody(singleReport);
+  assert.equal(
+    classBody,
+    [
+      GO_CLASS_COMMENT_MARKER,
+      '## 型の図',
+      '対象: `tools/sample`',
+      '```mermaid\nclassDiagram\n    class Flags {\n        +bool Verbose\n    }\n```',
+    ].join('\n\n'),
+  );
+  assert.equal(classBody.includes(COMMENT_MARKER), false);
+  assert.equal(classBody.includes(GO_DEP_COMMENT_MARKER), false);
+  assert.equal(classBody.includes('## ファイル依存関係'), false);
+
+  const multiReport = {
+    packages: [
+      { dir: 'cmd/app', depGraph: 'graph LR\n    f0["main.go"]', classDiagram: '', cycles: [] },
+      {
+        dir: 'internal/core',
+        depGraph: 'graph LR\n    f0["a.go"]\n    f1["b.go [影響]"]',
+        classDiagram: 'classDiagram\n    class Engine',
+        cycles: [['a.go', 'b.go']],
+      },
+      {
+        dir: 'internal/store',
+        depGraph: 'graph LR\n    f0["store.go"]',
+        classDiagram: 'classDiagram\n    class Store',
+        cycles: [],
+      },
+    ],
+  };
+
+  const multiDep = renderGoDepCommentBody(multiReport);
+  assert.equal(multiDep.includes('### `cmd/app`'), true);
+  assert.equal(multiDep.includes('### `internal/core`'), true);
+  assert.equal(multiDep.includes('### `internal/store`'), true);
+  assert.equal(multiDep.includes('循環依存を検出: `a.go` ⇄ `b.go`'), true);
+
+  const multiClass = renderGoClassCommentBody(multiReport);
+  assert.equal(multiClass.includes('### `cmd/app`'), false);
+  assert.equal(multiClass.includes('### `internal/core`'), true);
+  assert.equal(multiClass.includes('### `internal/store`'), true);
+
+  const noStructs = {
+    packages: [{ dir: 'pkg/alpha', depGraph: 'graph LR\n    f0["a.go"]', classDiagram: '', cycles: [] }],
+  };
+  assert.ok(renderGoDepCommentBody(noStructs));
+  assert.equal(renderGoClassCommentBody(noStructs), null);
+});
+
+test('planCommentAction and planCommentActions model 3 separate comments and legacy combined comment deletion', () => {
+  const treeBody = `${COMMENT_MARKER}\n\ntree-v2`;
+  const depBody = `${GO_DEP_COMMENT_MARKER}\n\ndep-v1`;
+  const classBody = `${GO_CLASS_COMMENT_MARKER}\n\nclass-v1`;
+
+  assert.deepEqual(
+    planCommentAction([], { key: 'go-dep', marker: GO_DEP_COMMENT_MARKER, body: null }),
+    { key: 'go-dep', marker: GO_DEP_COMMENT_MARKER, action: 'noop', commentId: null },
+  );
+  assert.deepEqual(
+    planCommentAction([{ id: 11, body: treeBody, user: { login: 'github-actions[bot]' } }], {
+      key: 'structure',
+      marker: COMMENT_MARKER,
+      body: treeBody,
+    }),
+    { key: 'structure', marker: COMMENT_MARKER, action: 'noop', commentId: 11 },
+  );
+
+  const legacyComments = [
+    { id: 98, body: `${COMMENT_MARKER}\n\nold-tree`, user: { login: 'github-actions[bot]' } },
+    {
+      id: 99,
+      body: `${LEGACY_GO_DIAGRAM_COMMENT_MARKER}\n\nold-combined-diagrams`,
+      user: { login: 'github-actions[bot]' },
+    },
+  ];
+  assert.deepEqual(planCommentActions(legacyComments, { treeBody, depBody, classBody }), [
+    { key: 'structure', marker: COMMENT_MARKER, action: 'update', commentId: 98, body: treeBody },
+    { key: 'go-dep', marker: GO_DEP_COMMENT_MARKER, action: 'create', body: depBody },
+    { key: 'go-class', marker: GO_CLASS_COMMENT_MARKER, action: 'create', body: classBody },
+    {
+      key: 'go-diagrams-legacy',
+      marker: LEGACY_GO_DIAGRAM_COMMENT_MARKER,
+      action: 'delete',
+      commentId: 99,
+    },
+  ]);
+});
+
+test('collectGoDiagrams skips invoking go when no non-test Go files changed', () => {
+  for (const files of [[], ['README.md'], ['plugins/d-tool-set/tools/transcribe/main_test.go']]) {
+    assert.deepEqual(collectGoDiagrams('/nonexistent/root', files), { packages: [] });
+  }
+});
+
+function writeFixtureFiles(rootDir, files) {
+  for (const [relPath, content] of Object.entries(files)) {
+    const fullPath = join(rootDir, relPath);
+    mkdirSync(dirname(fullPath), { recursive: true });
+    writeFileSync(fullPath, content, 'utf8');
+  }
+}
+
+function createMockCommentApi(initialComments = []) {
+  let nextId = 100;
+  const comments = [...initialComments];
+  const requests = [];
+
+  async function request(url, { method = 'GET', body } = {}) {
+    requests.push({ method, url, body });
+    if (method === 'POST') {
+      comments.push({ id: nextId++, body: body.body, user: { login: 'github-actions[bot]' } });
+      return { ok: true, status: 201 };
+    }
+    const id = Number(url.split('/').pop());
+    const index = comments.findIndex((comment) => comment.id === id);
+    assert.notEqual(index, -1, `${method} target comment ${id} must exist`);
+    if (method === 'PATCH') {
+      comments[index].body = body.body;
+      return { ok: true, status: 200 };
+    }
+    if (method === 'DELETE') {
+      comments.splice(index, 1);
+      return { ok: true, status: 204 };
+    }
+    throw new Error(`Unexpected method: ${method}`);
+  }
+
+  return { comments, requests, request };
+}
+
+test('fixture integration: syncPrComments migrates legacy comment, maintains 3 independent comments, stays idempotent, and deletes obsolete ones', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-comment-sync-fixture-'));
+  try {
+    writeFixtureFiles(dir, {
+      'go.mod': 'module example.com/syncfix\n\ngo 1.22\n',
+      'README.md': '# Fixture\n',
+      'app.go':
+        'package main\n\ntype App struct { Helper Helper }\nfunc (a App) Run() string { return a.Helper.Greet() }\n',
+      'helper.go':
+        'package main\n\ntype Helper struct { Name string }\nfunc (h Helper) Greet() string { return h.Name }\n',
+      'nostruct.go': 'package main\n\nfunc Ping() string { return "ok" }\n',
+      'app_test.go': 'package main\n',
+    });
+
+    const api = createMockCommentApi([
+      {
+        id: 50,
+        body: `${LEGACY_GO_DIAGRAM_COMMENT_MARKER}\n\nold-bundled`,
+        user: { login: 'github-actions[bot]' },
+      },
+    ]);
+    const sync = (bodies) => {
+      api.requests.length = 0;
+      return syncPrComments({
+        apiUrl: 'https://api.github.com',
+        repository: REPO,
+        prNumber: 77,
+        token: 'test-token',
+        existingComments: [...api.comments],
+        request: api.request,
+        log: () => {},
+        ...bodies,
+      });
+    };
+
+    const treeBodyV1 = renderCommentBody({
+      stackText: 'main ──▶ #77 (feat) ◀ このPR',
+      treeHtml: renderFileTree(
+        buildFileTree(['README.md', 'app.go', 'helper.go', 'nostruct.go']),
+        buildChangedFileMap([{ filename: 'app.go', status: 'modified' }], PR_URL),
+      ),
+    });
+    const reportV1 = collectGoDiagrams(dir, ['app.go']);
+    const depBodyV1 = renderGoDepCommentBody(reportV1);
+    const classBodyV1 = renderGoClassCommentBody(reportV1);
+    assert.ok(depBodyV1 && classBodyV1);
+
+    const run1 = await sync({ treeBody: treeBodyV1, depBody: depBodyV1, classBody: classBodyV1 });
+    assert.deepEqual(
+      run1.map((a) => `${a.key}:${a.action}`),
+      ['structure:create', 'go-dep:create', 'go-class:create', 'go-diagrams-legacy:delete'],
+    );
+    assert.equal(api.comments.length, 3);
+    assert.equal(findExistingComment(api.comments, LEGACY_GO_DIAGRAM_COMMENT_MARKER), null);
+
+    const structureComment = findExistingComment(api.comments, COMMENT_MARKER);
+    const depComment = findExistingComment(api.comments, GO_DEP_COMMENT_MARKER);
+    const classComment = findExistingComment(api.comments, GO_CLASS_COMMENT_MARKER);
+    assert.ok(structureComment && depComment && classComment);
+    assert.equal(new Set([structureComment.id, depComment.id, classComment.id]).size, 3);
+    assert.equal(depComment.body.includes('```mermaid\ngraph LR'), true);
+    assert.equal(depComment.body.includes('classDiagram'), false);
+    assert.equal(classComment.body.includes('```mermaid\nclassDiagram'), true);
+    assert.equal(classComment.body.includes('graph LR'), false);
+
+    const run2 = await sync({ treeBody: treeBodyV1, depBody: depBodyV1, classBody: classBodyV1 });
+    assert.deepEqual(
+      run2.map((a) => `${a.key}:${a.action}`),
+      ['structure:noop', 'go-dep:noop', 'go-class:noop', 'go-diagrams-legacy:noop'],
+    );
+    assert.equal(api.requests.length, 0);
+
+    const noStructReport = collectGoDiagrams(dir, ['nostruct.go']);
+    const depBodyNoStruct = renderGoDepCommentBody(noStructReport);
+    const classBodyNoStruct = renderGoClassCommentBody(noStructReport);
+    assert.ok(depBodyNoStruct);
+    assert.equal(classBodyNoStruct, null);
+    const run3 = await sync({
+      treeBody: treeBodyV1,
+      depBody: depBodyNoStruct,
+      classBody: classBodyNoStruct,
+    });
+    assert.deepEqual(
+      run3.map((a) => `${a.key}:${a.action}`),
+      ['structure:noop', 'go-dep:update', 'go-class:delete', 'go-diagrams-legacy:noop'],
+    );
+    assert.equal(api.comments.length, 2);
+    assert.equal(findExistingComment(api.comments, GO_CLASS_COMMENT_MARKER), null);
+
+    const noGoReport = collectGoDiagrams(dir, ['README.md', 'app_test.go']);
+    const run4 = await sync({
+      treeBody: treeBodyV1,
+      depBody: renderGoDepCommentBody(noGoReport),
+      classBody: renderGoClassCommentBody(noGoReport),
+    });
+    assert.deepEqual(
+      run4.map((a) => `${a.key}:${a.action}`),
+      ['structure:noop', 'go-dep:delete', 'go-class:noop', 'go-diagrams-legacy:noop'],
+    );
+    assert.equal(api.comments.length, 1);
+    assert.ok(findExistingComment(api.comments, COMMENT_MARKER));
+    assert.equal(findExistingComment(api.comments, GO_DEP_COMMENT_MARKER), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fixture integration: scoped Go diagrams include only diff + 1-hop and report cycles in dep comment only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-comment-scope-fixture-'));
+  try {
+    writeFixtureFiles(dir, {
+      'chain/go.mod': 'module example.com/chain\n\ngo 1.22\n',
+      'chain/caller.go': 'package chain\n\ntype Caller struct { Target Target }\nfunc Call() { RunTarget() }\n',
+      'chain/target.go': 'package chain\n\ntype Target struct { Dep Dep }\nfunc RunTarget() { RunDep() }\n',
+      'chain/dep.go': 'package chain\n\ntype Dep struct { Far Far }\nfunc RunDep() { RunFar() }\n',
+      'chain/far.go': 'package chain\n\ntype Far struct { Value int }\nfunc RunFar() {}\n',
+      'chain/unrelated.go': 'package chain\n\ntype Unrelated struct { Note string }\n',
+      'cyclepkg/go.mod': 'module example.com/cyclepkg\n\ngo 1.22\n',
+      'cyclepkg/cyc_a.go': 'package cyclepkg\n\nfunc CycA() { CycB() }\n',
+      'cyclepkg/cyc_b.go': 'package cyclepkg\n\nfunc CycB() { CycA() }\n',
+    });
+
+    const targetReport = collectGoDiagrams(dir, ['chain/target.go']);
+    const depBody = renderGoDepCommentBody(targetReport);
+    const classBody = renderGoClassCommentBody(targetReport);
+    assert.ok(depBody && classBody);
+    for (const want of ['["target.go"]', '["caller.go [影響]"]', '["dep.go [影響]"]']) {
+      assert.equal(depBody.includes(want), true);
+    }
+    for (const unwanted of ['far.go', 'unrelated.go', '循環依存を検出']) {
+      assert.equal(depBody.includes(unwanted), false);
+    }
+    for (const want of ['class Caller {', 'class Target {', 'class Dep {']) {
+      assert.equal(classBody.includes(want), true);
+    }
+    for (const unwanted of ['class Far', 'class Unrelated']) {
+      assert.equal(classBody.includes(unwanted), false);
+    }
+
+    const cycleReport = collectGoDiagrams(dir, ['cyclepkg/cyc_a.go']);
+    const cycleDepBody = renderGoDepCommentBody(cycleReport);
+    assert.ok(cycleDepBody);
+    assert.equal(cycleDepBody.includes('循環依存を検出: `cyc_a.go` ⇄ `cyc_b.go`'), true);
+    assert.equal(renderGoClassCommentBody(cycleReport), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('real-repo integration renders separate dep and class comments without nested tildes', () => {
+  const transcribeReport = collectGoDiagrams(REPO_ROOT, [
+    'plugins/d-tool-set/tools/transcribe/cache.go',
+  ]);
+  const transcribeDep = renderGoDepCommentBody(transcribeReport);
+  const transcribeClass = renderGoClassCommentBody(transcribeReport);
+  assert.ok(transcribeDep && transcribeClass);
+  assert.equal(transcribeDep.startsWith(`${GO_DEP_COMMENT_MARKER}\n`), true);
+  assert.equal(transcribeDep.split('```mermaid').length - 1, 1);
+  assert.equal(transcribeDep.includes('["cache.go"]'), true);
+  assert.equal(transcribeDep.includes('timecode.go'), false);
+  assert.equal(transcribeClass.startsWith(`${GO_CLASS_COMMENT_MARKER}\n`), true);
+  assert.equal(transcribeClass.split('```mermaid').length - 1, 1);
+  assert.equal(transcribeClass.includes('class FileCache {'), true);
+  assert.equal(transcribeClass.includes('~~'), false);
+
+  const goDiagReport = collectGoDiagrams(REPO_ROOT, [
+    '.github/scripts/go-diagrams/main.go',
+    '.github/scripts/go-diagrams/analyze.go',
+    '.github/scripts/go-diagrams/render.go',
+    '.github/scripts/go-diagrams/scope.go',
+  ]);
+  const goDiagDep = renderGoDepCommentBody(goDiagReport);
+  const goDiagClass = renderGoClassCommentBody(goDiagReport);
+  assert.ok(goDiagDep && goDiagClass);
+  assert.equal(goDiagDep.split('```mermaid').length - 1, 1);
+  assert.equal(goDiagDep.includes('循環依存を検出: `analyze.go` ⇄ `render.go`'), true);
+  assert.equal(goDiagClass.split('```mermaid').length - 1, 1);
+  assert.equal(goDiagClass.includes('map~edgeKey, map[string]struct~ edgeSyms'), true);
+  assert.equal(goDiagClass.includes('~~'), false);
 });

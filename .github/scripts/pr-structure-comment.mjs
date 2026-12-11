@@ -1,9 +1,18 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const GO_DIAGRAMS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'go-diagrams');
 
 export const COMMENT_MARKER = '<!-- pr-structure-diagram -->';
+export const GO_DEP_COMMENT_MARKER = '<!-- pr-go-dep-diagram -->';
+export const GO_CLASS_COMMENT_MARKER = '<!-- pr-go-class-diagram -->';
+export const LEGACY_GO_DIAGRAM_COMMENT_MARKER = '<!-- pr-go-diagrams -->';
+
+export const GO_DIAGRAM_SCOPE_NOTE =
+  '範囲: 差分ファイルと、差分ファイルが参照する依存先・差分ファイルを参照する依存元（各1ホップ）のみ表示します（`[影響]` は差分外）。';
 
 export const CHANGE_MARKER_BY_STATUS = Object.freeze({
   added: '◀ [A]',
@@ -281,6 +290,73 @@ export function renderStackDiagram(openPrs, currentPrNumber, defaultBranch = 'ma
   return blocks.join('\n\n');
 }
 
+export function formatCycle(cycle) {
+  if (!Array.isArray(cycle) || cycle.length === 0) {
+    return '';
+  }
+  if (cycle.length === 2) {
+    return `\`${cycle[0]}\` ⇄ \`${cycle[1]}\``;
+  }
+  return [...cycle, cycle[0]].map((file) => `\`${file}\``).join(' → ');
+}
+
+function renderCycleBlock(cycles) {
+  if (!Array.isArray(cycles) || cycles.length === 0) {
+    return '';
+  }
+  if (cycles.length === 1) {
+    return `循環依存を検出: ${formatCycle(cycles[0])}`;
+  }
+  return ['循環依存を検出:', ...cycles.map((cycle) => `- ${formatCycle(cycle)}`)].join('\n');
+}
+
+function renderPackageDiagramComment(goReport, { marker, heading, note, field, extra }) {
+  const packages = (goReport?.packages ?? []).filter(
+    (pkg) => typeof pkg?.[field] === 'string' && pkg[field].trim().length > 0,
+  );
+  if (packages.length === 0) {
+    return null;
+  }
+
+  const single = packages.length === 1;
+  const blocks = [marker, heading];
+  if (single) {
+    blocks.push(`対象: \`${packages[0].dir}\``);
+  }
+  if (note) {
+    blocks.push(note);
+  }
+  for (const pkg of packages) {
+    if (!single) {
+      blocks.push(`### \`${pkg.dir}\``);
+    }
+    blocks.push(`\`\`\`mermaid\n${pkg[field].trim()}\n\`\`\``);
+    const suffix = extra?.(pkg);
+    if (suffix) {
+      blocks.push(suffix);
+    }
+  }
+  return blocks.join('\n\n');
+}
+
+export function renderGoDepCommentBody(goReport) {
+  return renderPackageDiagramComment(goReport, {
+    marker: GO_DEP_COMMENT_MARKER,
+    heading: '## ファイル依存関係',
+    note: GO_DIAGRAM_SCOPE_NOTE,
+    field: 'depGraph',
+    extra: (pkg) => renderCycleBlock(pkg.cycles),
+  });
+}
+
+export function renderGoClassCommentBody(goReport) {
+  return renderPackageDiagramComment(goReport, {
+    marker: GO_CLASS_COMMENT_MARKER,
+    heading: '## 型の図',
+    field: 'classDiagram',
+  });
+}
+
 export function renderCommentBody({ treeHtml, stackText }) {
   return [
     COMMENT_MARKER,
@@ -310,6 +386,77 @@ export function findExistingComment(comments, marker = COMMENT_MARKER) {
   const preferred =
     matches.find((comment) => comment.user?.login === 'github-actions[bot]') ?? matches[0];
   return { id: preferred.id, body: preferred.body };
+}
+
+export function planCommentAction(comments, { key, marker, body }) {
+  const existing = findExistingComment(comments, marker);
+  if (body == null) {
+    return existing
+      ? { key, marker, action: 'delete', commentId: existing.id }
+      : { key, marker, action: 'noop', commentId: null };
+  }
+  if (!existing) {
+    return { key, marker, action: 'create', body };
+  }
+  return existing.body === body
+    ? { key, marker, action: 'noop', commentId: existing.id }
+    : { key, marker, action: 'update', commentId: existing.id, body };
+}
+
+export function planCommentActions(comments, { treeBody, depBody, classBody }) {
+  return [
+    { key: 'structure', marker: COMMENT_MARKER, body: treeBody },
+    { key: 'go-dep', marker: GO_DEP_COMMENT_MARKER, body: depBody },
+    { key: 'go-class', marker: GO_CLASS_COMMENT_MARKER, body: classBody },
+    { key: 'go-diagrams-legacy', marker: LEGACY_GO_DIAGRAM_COMMENT_MARKER, body: null },
+  ].map((spec) => planCommentAction(comments, spec));
+}
+
+export async function syncPrComments({
+  apiUrl,
+  repository,
+  prNumber,
+  token,
+  existingComments,
+  treeBody,
+  depBody,
+  classBody,
+  request = githubRequest,
+  log = console.log,
+}) {
+  const actions = planCommentActions(existingComments, { treeBody, depBody, classBody });
+  const issuesUrl = `${apiUrl}/repos/${repository}/issues`;
+
+  for (const plan of actions) {
+    if (plan.action === 'noop') {
+      log(
+        plan.commentId !== null
+          ? `PR #${prNumber} ${plan.key} comment ${plan.commentId} is already up to date.`
+          : `PR #${prNumber} ${plan.key} comment is not needed.`,
+      );
+      continue;
+    }
+    if (plan.action === 'create') {
+      await request(`${issuesUrl}/${prNumber}/comments`, {
+        token,
+        method: 'POST',
+        body: { body: plan.body },
+      });
+      log(`Created PR #${prNumber} ${plan.key} comment.`);
+    } else if (plan.action === 'update') {
+      await request(`${issuesUrl}/comments/${plan.commentId}`, {
+        token,
+        method: 'PATCH',
+        body: { body: plan.body },
+      });
+      log(`Updated PR #${prNumber} ${plan.key} comment ${plan.commentId}.`);
+    } else {
+      await request(`${issuesUrl}/comments/${plan.commentId}`, { token, method: 'DELETE' });
+      log(`Deleted PR #${prNumber} ${plan.key} comment ${plan.commentId}.`);
+    }
+  }
+
+  return actions;
 }
 
 function requireEnv(name) {
@@ -355,6 +502,25 @@ function readTrackedFiles() {
     maxBuffer: 64 * 1024 * 1024,
   });
   return stdout.split('\0').filter(Boolean);
+}
+
+export function collectGoDiagrams(rootDir = process.cwd(), changedPaths = []) {
+  const paths = Array.isArray(changedPaths) ? changedPaths : [];
+  if (!paths.some((p) => typeof p === 'string' && p.endsWith('.go') && !p.endsWith('_test.go'))) {
+    return { packages: [] };
+  }
+
+  const stdout = execFileSync('go', ['run', '.', '-root', rootDir, '-changed-stdin'], {
+    cwd: GO_DIAGRAMS_DIR,
+    input: JSON.stringify(paths),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const parsed = JSON.parse(stdout);
+  if (!Array.isArray(parsed?.packages)) {
+    throw new Error('Invalid go-diagrams output: expected an object with a packages array');
+  }
+  return parsed;
 }
 
 function parseNextLink(linkHeader) {
@@ -439,35 +605,26 @@ async function main() {
   }
 
   const changedFileMap = buildChangedFileMap(rawPrFiles, prUrl);
+  const goReport = collectGoDiagrams(process.cwd(), [...changedFileMap.keys()]);
   const treeHtml = renderFileTree(
     buildFileTree([...trackedFiles, ...changedFileMap.keys()]),
     changedFileMap,
   );
   const stackText = renderStackDiagram(openPrs, currentPr.number, defaultBranch);
-  const body = renderCommentBody({ treeHtml, stackText });
+  const treeBody = renderCommentBody({ treeHtml, stackText });
+  const depBody = renderGoDepCommentBody(goReport);
+  const classBody = renderGoClassCommentBody(goReport);
 
-  const existing = findExistingComment(rawComments, COMMENT_MARKER);
-  if (existing && existing.body === body) {
-    console.log(`PR #${currentPr.number} structure comment ${existing.id} is already up to date.`);
-    return;
-  }
-
-  if (existing) {
-    await githubRequest(`${apiUrl}/repos/${repository}/issues/comments/${existing.id}`, {
-      token,
-      method: 'PATCH',
-      body: { body },
-    });
-    console.log(`Updated PR #${currentPr.number} structure comment ${existing.id}.`);
-    return;
-  }
-
-  await githubRequest(`${apiUrl}/repos/${repository}/issues/${currentPr.number}/comments`, {
+  await syncPrComments({
+    apiUrl,
+    repository,
+    prNumber: currentPr.number,
     token,
-    method: 'POST',
-    body: { body },
+    existingComments: rawComments,
+    treeBody,
+    depBody,
+    classBody,
   });
-  console.log(`Created PR #${currentPr.number} structure comment.`);
 }
 
 const isEntryPoint =
