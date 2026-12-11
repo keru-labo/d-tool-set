@@ -13,6 +13,8 @@ export const LEGACY_GO_DIAGRAM_COMMENT_MARKER = '<!-- pr-go-diagrams -->';
 
 export const GO_DIAGRAM_SCOPE_NOTE =
   '範囲: 差分ファイルと、差分ファイルが参照する依存先・差分ファイルを参照する依存元（各1ホップ）のみ表示します（`[影響]` は差分外）。';
+export const GO_CLASS_DIAGRAM_SCOPE_NOTE =
+  '範囲: 差分ファイルで宣言された型と、それらのフィールド・メソッド引数・戻り値に現れる型（1ホップ）のみ表示します。';
 
 export const CHANGE_MARKER_BY_STATUS = Object.freeze({
   added: '◀ [A]',
@@ -353,6 +355,7 @@ export function renderGoClassCommentBody(goReport) {
   return renderPackageDiagramComment(goReport, {
     marker: GO_CLASS_COMMENT_MARKER,
     heading: '## 型の図',
+    note: GO_CLASS_DIAGRAM_SCOPE_NOTE,
     field: 'classDiagram',
   });
 }

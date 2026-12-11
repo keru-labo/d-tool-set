@@ -436,13 +436,14 @@ func TestCycleDetection(t *testing.T) {
 }
 
 func TestScopedOneHopChainAndStructFiltering(t *testing.T) {
-	report := mustGenerateScopedReport(t, map[string]string{
+	files := map[string]string{
 		"pkg/go.mod": "module example.com/chain\n\ngo 1.22\n",
 		"pkg/a.go":   "package chain\n\ntype A struct { B B }\nfunc RunA() { RunB() }\n",
-		"pkg/b.go":   "package chain\n\ntype B struct { C C }\ntype BExtra struct { X int }\nfunc RunB() { RunC() }\n",
-		"pkg/c.go":   "package chain\n\ntype C struct { D D }\nfunc (c *C) Kept() {}\nfunc (c *C) ToOutOfScope() D { return D{} }\nfunc RunC() { RunD() }\n",
-		"pkg/d.go":   "package chain\n\ntype D struct { Val int }\nfunc (c *C) OmittedMethod() D { return D{} }\nfunc RunD() {}\n",
-	}, []string{"./pkg\\b.go"})
+		"pkg/b.go":   "package chain\n\ntype B struct { C C }\ntype BExtra struct { X int }\nfunc (b *B) Do(a Arg) Ret { return Ret{} }\nfunc RunB() { RunC() }\n",
+		"pkg/c.go":   "package chain\n\ntype C struct { D D }\ntype CHelper struct { V int }\ntype Arg struct { R Ret }\ntype Ret struct { OK bool }\nfunc (c *C) ToOutOfScope() D { return D{} }\nfunc RunC() { RunD() }\n",
+		"pkg/d.go":   "package chain\n\ntype D struct { Val int }\nfunc RunD() {}\n",
+	}
+	report := mustGenerateScopedReport(t, files, []string{"./pkg\\b.go"})
 
 	if len(report.Packages) != 1 || report.Packages[0].Dir != "pkg" {
 		t.Fatalf("unexpected packages: %+v", report.Packages)
@@ -455,16 +456,25 @@ func TestScopedOneHopChainAndStructFiltering(t *testing.T) {
 		`    f1["b.go"]`,
 		`    f2["c.go [影響]"]`,
 		`    f0 -->|"B, RunB"| f1`,
-		`    f1 -->|"C, RunC"| f2`,
+		`    f1 -->|"Arg, C, Ret, RunC"| f2`,
 	}, "\n")
 	if pkg.DepGraph != wantDepGraph {
 		t.Errorf("DepGraph =\n%s\nwant:\n%s", pkg.DepGraph, wantDepGraph)
 	}
 	assertContainsAll(t, "ClassDiagram", pkg.ClassDiagram,
-		"class A {", "class B {", "class BExtra {", "class C {",
-		"+Kept()", "+ToOutOfScope() D", "A *-- B", "B *-- C",
+		"class B {", "class BExtra {", "class C {", "class Arg {", "class Ret {",
+		"B *-- C", "Arg *-- Ret", "B ..> Arg : Do", "B ..> Ret : Do",
 	)
-	assertContainsNone(t, "ClassDiagram", pkg.ClassDiagram, "class D", "OmittedMethod", "C *-- D", "C ..> D")
+	assertContainsNone(t, "ClassDiagram", pkg.ClassDiagram,
+		"class A {", "class CHelper", "class D", "A *-- B", "C *-- D", "C ..> D",
+	)
+
+	files["pkg/e.go"] = "package chain\n\nfunc OnlyFunc() { RunB() }\n"
+	noStruct := mustGenerateScopedReport(t, files, []string{"pkg/e.go"}).Packages[0]
+	assertContainsAll(t, "DepGraph", noStruct.DepGraph, `["e.go"]`, `["b.go [影響]"]`)
+	if noStruct.ClassDiagram != "" {
+		t.Errorf("expected empty ClassDiagram, got:\n%s", noStruct.ClassDiagram)
+	}
 }
 
 func TestScopedCycleDetection(t *testing.T) {

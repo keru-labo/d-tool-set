@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -385,7 +386,7 @@ func buildPackageReport(g *moduleGroup, edges []depEdge, scope, inDiff map[strin
 	for i, f := range files {
 		labels[i] = f.label
 	}
-	structs, compositions, dependencies := analyzeStructs(g, scope)
+	structs, compositions, dependencies := analyzeStructs(g, inDiff)
 
 	return PackageReport{
 		Dir:          g.relDir,
@@ -1077,9 +1078,10 @@ func tarjanSCC(n int, adj [][]int) [][]int {
 	return sccs
 }
 
-func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []structRel, []structDep) {
+func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []structRel, []structDep) {
 	var structs []structInfo
-	scopedStructNames := make(map[string]bool)
+	allNames := make(map[string]bool)
+	seeds := make(map[string]bool)
 	compSet := make(map[structRel]struct{})
 	depMap := make(map[structRel]map[string]struct{})
 
@@ -1091,11 +1093,11 @@ func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []stru
 
 	for _, pkg := range g.pkgs {
 		for _, ps := range pkg.structs {
-			if scope != nil && !scope[ps.file.label] {
-				continue
-			}
 			className := g.structClassName[structKey{pkgDir: pkg.dir, name: ps.name}]
-			scopedStructNames[className] = true
+			allNames[className] = true
+			if inDiff[ps.file.label] {
+				seeds[className] = true
+			}
 			info := structInfo{className: className}
 			addComp := func(target string) {
 				compSet[structRel{from: className, to: target}] = struct{}{}
@@ -1131,9 +1133,6 @@ func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []stru
 			}
 
 			for _, pm := range pkg.methodsByRecv[ps.name] {
-				if scope != nil && !scope[pm.file.label] {
-					continue
-				}
 				methodName := pm.decl.Name.Name
 				info.methods = append(info.methods, structMethod{
 					exported: ast.IsExported(methodName),
@@ -1153,13 +1152,31 @@ func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []stru
 		}
 	}
 
+	visible := allNames
+	if inDiff != nil {
+		visible = maps.Clone(seeds)
+		for rel := range compSet {
+			if seeds[rel.from] {
+				visible[rel.to] = true
+			}
+		}
+		for rel := range depMap {
+			if seeds[rel.from] {
+				visible[rel.to] = true
+			}
+		}
+		structs = slices.DeleteFunc(structs, func(st structInfo) bool {
+			return !visible[st.className]
+		})
+	}
+
 	slices.SortFunc(structs, func(a, b structInfo) int {
 		return cmp.Compare(a.className, b.className)
 	})
 
 	compositions := make([]structRel, 0, len(compSet))
 	for rel := range compSet {
-		if scopedStructNames[rel.from] && scopedStructNames[rel.to] {
+		if visible[rel.from] && visible[rel.to] {
 			compositions = append(compositions, rel)
 		}
 	}
@@ -1169,7 +1186,7 @@ func analyzeStructs(g *moduleGroup, scope map[string]bool) ([]structInfo, []stru
 
 	dependencies := make([]structDep, 0, len(depMap))
 	for rel, labelSet := range depMap {
-		if scopedStructNames[rel.from] && scopedStructNames[rel.to] {
+		if visible[rel.from] && visible[rel.to] {
 			dependencies = append(dependencies, structDep{from: rel.from, to: rel.to, labels: sortedKeys(labelSet)})
 		}
 	}
