@@ -51,6 +51,7 @@ type depEdge struct {
 }
 
 type structInfo struct {
+	key       structKey
 	className string
 	fields    []structField
 	methods   []structMethod
@@ -83,6 +84,11 @@ type structDep struct {
 type structKey struct {
 	pkgDir string
 	name   string
+}
+
+type structKeyRel struct {
+	from structKey
+	to   structKey
 }
 
 type moduleGroup struct {
@@ -121,6 +127,7 @@ type internalImportRef struct {
 type parsedStruct struct {
 	file       *analyzedFile
 	name       string
+	typeParams *ast.FieldList
 	structType *ast.StructType
 }
 
@@ -432,6 +439,7 @@ func parseGroupPass1(g *moduleGroup) error {
 								pkg.structs = append(pkg.structs, &parsedStruct{
 									file:       f,
 									name:       s.Name.Name,
+									typeParams: s.TypeParams,
 									structType: st,
 								})
 							}
@@ -537,6 +545,7 @@ func assignStructClassNames(g *moduleGroup) {
 	for _, pkg := range g.pkgs {
 		pkgNameCounts[pkg.pkgName]++
 	}
+	used := make(map[string]bool)
 	for _, pkg := range g.pkgs {
 		prefix := ""
 		if multiPkg {
@@ -547,7 +556,13 @@ func assignStructClassNames(g *moduleGroup) {
 			prefix = sanitizeClassIdent(name) + "_"
 		}
 		for _, st := range pkg.structs {
-			g.structClassName[structKey{pkgDir: pkg.dir, name: st.name}] = prefix + sanitizeClassIdent(st.name)
+			base := prefix + sanitizeClassIdent(st.name)
+			className := base
+			for n := 2; used[className]; n++ {
+				className = fmt.Sprintf("%s_%d", base, n)
+			}
+			used[className] = true
+			g.structClassName[structKey{pkgDir: pkg.dir, name: st.name}] = className
 		}
 	}
 }
@@ -741,7 +756,7 @@ func (w *refWalker) walkAssignLHS(define bool, lhs ...ast.Expr) {
 	}
 }
 
-func (w *refWalker) walkReceiverType(expr ast.Expr) {
+func visitReceiverTypeParams(expr ast.Expr, fn func(string)) ast.Expr {
 	for {
 		switch e := expr.(type) {
 		case *ast.StarExpr:
@@ -749,20 +764,19 @@ func (w *refWalker) walkReceiverType(expr ast.Expr) {
 		case *ast.ParenExpr:
 			expr = e.X
 		case *ast.IndexExpr:
-			if id, ok := e.Index.(*ast.Ident); ok {
-				w.scopes.declare(id.Name)
+			if id, ok := e.Index.(*ast.Ident); ok && id.Name != "" && id.Name != "_" {
+				fn(id.Name)
 			}
 			expr = e.X
 		case *ast.IndexListExpr:
 			for _, idx := range e.Indices {
-				if id, ok := idx.(*ast.Ident); ok {
-					w.scopes.declare(id.Name)
+				if id, ok := idx.(*ast.Ident); ok && id.Name != "" && id.Name != "_" {
+					fn(id.Name)
 				}
 			}
 			expr = e.X
 		default:
-			w.walk(expr)
-			return
+			return expr
 		}
 	}
 }
@@ -799,7 +813,7 @@ func (w *refWalker) Visit(node ast.Node) ast.Visitor {
 		w.scoped(func() {
 			if n.Recv != nil {
 				for _, f := range n.Recv.List {
-					w.walkReceiverType(f.Type)
+					w.walk(visitReceiverTypeParams(f.Type, w.scopes.declare))
 				}
 				w.scopes.declareFields(n.Recv)
 			}
@@ -1078,30 +1092,57 @@ func tarjanSCC(n int, adj [][]int) [][]int {
 	return sccs
 }
 
-func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []structRel, []structDep) {
-	var structs []structInfo
-	allNames := make(map[string]bool)
-	seeds := make(map[string]bool)
-	compSet := make(map[structRel]struct{})
-	depMap := make(map[structRel]map[string]struct{})
+func collectTypeParamNames(fields *ast.FieldList, dst map[string]bool) map[string]bool {
+	if fields == nil {
+		return dst
+	}
+	for _, f := range fields.List {
+		for _, name := range f.Names {
+			if name != nil && name.Name != "" && name.Name != "_" {
+				if dst == nil {
+					dst = make(map[string]bool)
+				}
+				dst[name.Name] = true
+			}
+		}
+	}
+	return dst
+}
 
-	addDep := func(from, to, label string) {
-		if from != to && to != "" {
-			addToSetMap(depMap, structRel{from: from, to: to}, label)
+func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []structRel, []structDep) {
+	var seeds map[structKey]bool
+	if inDiff != nil {
+		seeds = make(map[structKey]bool)
+		for _, pkg := range g.pkgs {
+			for _, ps := range pkg.structs {
+				if inDiff[ps.file.label] {
+					seeds[structKey{pkgDir: pkg.dir, name: ps.name}] = true
+				}
+			}
+		}
+		if len(seeds) == 0 {
+			return nil, nil, nil
+		}
+	}
+
+	var structs []structInfo
+	compSet := make(map[structKeyRel]struct{})
+	depMap := make(map[structKeyRel]map[string]struct{})
+
+	addDep := func(from, to structKey, label string) {
+		if from != to {
+			addToSetMap(depMap, structKeyRel{from: from, to: to}, label)
 		}
 	}
 
 	for _, pkg := range g.pkgs {
 		for _, ps := range pkg.structs {
-			className := g.structClassName[structKey{pkgDir: pkg.dir, name: ps.name}]
-			allNames[className] = true
-			if inDiff[ps.file.label] {
-				seeds[className] = true
+			key := structKey{pkgDir: pkg.dir, name: ps.name}
+			info := structInfo{key: key, className: g.structClassName[key]}
+			addComp := func(target structKey) {
+				compSet[structKeyRel{from: key, to: target}] = struct{}{}
 			}
-			info := structInfo{className: className}
-			addComp := func(target string) {
-				compSet[structRel{from: className, to: target}] = struct{}{}
-			}
+			structTypeParams := collectTypeParamNames(ps.typeParams, nil)
 
 			if ps.structType.Fields != nil {
 				for _, field := range ps.structType.Fields.List {
@@ -1113,7 +1154,9 @@ func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []str
 							typeStr:  typeStr,
 							name:     embName,
 						})
-						collectStructRefs(field.Type, pkg, ps.file, g, addComp, nil)
+						collectStructRefs(field.Type, pkg, ps.file, g, structTypeParams, addComp, func(target structKey) {
+							addDep(key, target, embName)
+						})
 						continue
 					}
 					for _, name := range field.Names {
@@ -1124,9 +1167,9 @@ func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []str
 						})
 					}
 					fieldNames := field.Names
-					collectStructRefs(field.Type, pkg, ps.file, g, addComp, func(target string) {
+					collectStructRefs(field.Type, pkg, ps.file, g, structTypeParams, addComp, func(target structKey) {
 						for _, name := range fieldNames {
-							addDep(className, target, name.Name)
+							addDep(key, target, name.Name)
 						}
 					})
 				}
@@ -1140,8 +1183,17 @@ func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []str
 					params:   formatParams(pm.decl.Type.Params),
 					returns:  formatReturns(pm.decl.Type.Results),
 				})
-				collectStructRefs(pm.decl.Type, pkg, pm.file, g, nil, func(target string) {
-					addDep(className, target, methodName)
+				var methodTypeParams map[string]bool
+				if pm.decl.Recv != nil && len(pm.decl.Recv.List) > 0 {
+					visitReceiverTypeParams(pm.decl.Recv.List[0].Type, func(name string) {
+						if methodTypeParams == nil {
+							methodTypeParams = make(map[string]bool)
+						}
+						methodTypeParams[name] = true
+					})
+				}
+				collectStructRefs(pm.decl.Type, pkg, pm.file, g, methodTypeParams, nil, func(target structKey) {
+					addDep(key, target, methodName)
 				})
 			}
 
@@ -1152,7 +1204,7 @@ func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []str
 		}
 	}
 
-	visible := allNames
+	var visible map[structKey]bool
 	if inDiff != nil {
 		visible = maps.Clone(seeds)
 		for rel := range compSet {
@@ -1166,7 +1218,7 @@ func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []str
 			}
 		}
 		structs = slices.DeleteFunc(structs, func(st structInfo) bool {
-			return !visible[st.className]
+			return !visible[st.key]
 		})
 	}
 
@@ -1176,8 +1228,11 @@ func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []str
 
 	compositions := make([]structRel, 0, len(compSet))
 	for rel := range compSet {
-		if visible[rel.from] && visible[rel.to] {
-			compositions = append(compositions, rel)
+		if visible == nil || (visible[rel.from] && visible[rel.to]) {
+			compositions = append(compositions, structRel{
+				from: g.structClassName[rel.from],
+				to:   g.structClassName[rel.to],
+			})
 		}
 	}
 	slices.SortFunc(compositions, func(a, b structRel) int {
@@ -1186,8 +1241,12 @@ func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []str
 
 	dependencies := make([]structDep, 0, len(depMap))
 	for rel, labelSet := range depMap {
-		if visible[rel.from] && visible[rel.to] {
-			dependencies = append(dependencies, structDep{from: rel.from, to: rel.to, labels: sortedKeys(labelSet)})
+		if visible == nil || (visible[rel.from] && visible[rel.to]) {
+			dependencies = append(dependencies, structDep{
+				from:   g.structClassName[rel.from],
+				to:     g.structClassName[rel.to],
+				labels: sortedKeys(labelSet),
+			})
 		}
 	}
 	slices.SortFunc(dependencies, func(a, b structDep) int {
@@ -1197,53 +1256,60 @@ func analyzeStructs(g *moduleGroup, inDiff map[string]bool) ([]structInfo, []str
 	return structs, compositions, dependencies
 }
 
-func collectStructRefs(expr ast.Expr, pkg *analyzedPkg, file *analyzedFile, g *moduleGroup, onDirect, onFunc func(string)) {
+func collectStructRefs(expr ast.Expr, pkg *analyzedPkg, file *analyzedFile, g *moduleGroup, typeParams map[string]bool, onDirect, onFunc func(structKey)) {
 	if expr == nil {
 		return
 	}
 	ast.Inspect(expr, func(n ast.Node) bool {
 		switch e := n.(type) {
 		case *ast.Ident:
-			if onDirect == nil {
+			if onDirect == nil || typeParams[e.Name] {
 				return false
 			}
-			if className, ok := g.structClassName[structKey{pkgDir: pkg.dir, name: e.Name}]; ok {
-				onDirect(className)
+			key := structKey{pkgDir: pkg.dir, name: e.Name}
+			if _, ok := g.structClassName[key]; ok {
+				onDirect(key)
 				return false
 			}
 			if ast.IsExported(e.Name) {
 				for _, ref := range file.dotImports {
-					if className, ok := g.structClassName[structKey{pkgDir: ref.pkg.dir, name: e.Name}]; ok {
-						onDirect(className)
+					dotKey := structKey{pkgDir: ref.pkg.dir, name: e.Name}
+					if _, ok := g.structClassName[dotKey]; ok {
+						onDirect(dotKey)
 					}
 				}
 			}
 			return false
 		case *ast.SelectorExpr:
 			if onDirect != nil {
-				if id, ok := e.X.(*ast.Ident); ok {
+				if id, ok := e.X.(*ast.Ident); ok && !typeParams[id.Name] {
 					if ref, isInternal := file.internalImports[id.Name]; isInternal {
-						if className, ok := g.structClassName[structKey{pkgDir: ref.pkg.dir, name: e.Sel.Name}]; ok {
-							onDirect(className)
+						selKey := structKey{pkgDir: ref.pkg.dir, name: e.Sel.Name}
+						if _, ok := g.structClassName[selKey]; ok {
+							onDirect(selKey)
 						}
 					}
 				}
 			}
 			return false
 		case *ast.ArrayType:
-			collectStructRefs(e.Elt, pkg, file, g, onDirect, onFunc)
+			collectStructRefs(e.Elt, pkg, file, g, typeParams, onDirect, onFunc)
 			return false
 		case *ast.Field:
-			collectStructRefs(e.Type, pkg, file, g, onDirect, onFunc)
+			collectStructRefs(e.Type, pkg, file, g, typeParams, onDirect, onFunc)
 			return false
 		case *ast.FuncType:
 			if onFunc == nil {
 				return false
 			}
+			fnTypeParams := typeParams
+			if e.TypeParams != nil {
+				fnTypeParams = collectTypeParamNames(e.TypeParams, maps.Clone(typeParams))
+			}
 			for _, list := range []*ast.FieldList{e.Params, e.Results} {
 				if list != nil {
 					for _, f := range list.List {
-						collectStructRefs(f.Type, pkg, file, g, onFunc, onFunc)
+						collectStructRefs(f.Type, pkg, file, g, fnTypeParams, onFunc, onFunc)
 					}
 				}
 			}
