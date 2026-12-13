@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +27,44 @@ Options:
   --no-cache            Bypass cache read and write
   -h, --help            Show this help message
 `
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+}
+
+func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	return runWithDeps(context.Background(), args, getenv, ExecDeps{}, stdout, stderr)
+}
+
+func runWithDeps(ctx context.Context, args []string, getenv func(string) string, deps ExecDeps, stdout, stderr io.Writer) int {
+	cfg, err := parseConfig(args, getenv)
+	if err != nil {
+		if errors.Is(err, errHelp) {
+			_, _ = io.WriteString(stderr, usageText)
+			return 0
+		}
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	res, err := Transcribe(ctx, cfg, deps)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: marshal output: %v\n", err)
+		return 1
+	}
+	encoded = append(encoded, '\n')
+	if _, err := stdout.Write(encoded); err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: write output: %v\n", err)
+		return 1
+	}
+	return 0
+}
 
 func parseConfig(args []string, getenv func(string) string) (Config, error) {
 	if getenv == nil {
