@@ -312,6 +312,13 @@ function renderCycleBlock(cycles) {
   return ['循環依存を検出:', ...cycles.map((cycle) => `- ${formatCycle(cycle)}`)].join('\n');
 }
 
+function formatSkippedFiles(files, limit = 5) {
+  const clean = files.map((f) => `\`${String(f).replace(/[\r\n`<>]/g, '_')}\``);
+  return clean.length <= limit
+    ? clean.join(', ')
+    : `${clean.slice(0, limit).join(', ')} ほか ${clean.length - limit} 件`;
+}
+
 function renderPackageDiagramComment(goReport, { marker, heading, note, field, extra }) {
   const packages = (goReport?.packages ?? []).filter(
     (pkg) => typeof pkg?.[field] === 'string' && pkg[field].trim().length > 0,
@@ -337,6 +344,9 @@ function renderPackageDiagramComment(goReport, { marker, heading, note, field, e
     if (suffix) {
       blocks.push(suffix);
     }
+    if (Array.isArray(pkg.skippedFiles) && pkg.skippedFiles.length > 0) {
+      blocks.push(`注記: 構文エラー等により省略したファイル: ${formatSkippedFiles(pkg.skippedFiles)}`);
+    }
   }
   return blocks.join('\n\n');
 }
@@ -360,8 +370,8 @@ export function renderGoClassCommentBody(goReport) {
   });
 }
 
-export function renderCommentBody({ treeHtml, stackText }) {
-  return [
+export function renderCommentBody({ treeHtml, stackText, goDiagramNote = null }) {
+  const lines = [
     COMMENT_MARKER,
     '',
     '## PR スタック',
@@ -376,7 +386,11 @@ export function renderCommentBody({ treeHtml, stackText }) {
     '</code></pre>',
     '',
     '印: [A] 追加 / [M] 変更 / [R] 移動 / [C] コピー / [D] 削除',
-  ].join('\n');
+  ];
+  if (goDiagramNote) {
+    lines.push('', '## Go 図', '', goDiagramNote);
+  }
+  return lines.join('\n');
 }
 
 export const BOT_LOGIN = 'github-actions[bot]';
@@ -611,6 +625,33 @@ async function fetchPaginated(initialUrl, token) {
   return items;
 }
 
+export function buildPrCommentBodies({
+  rootDir = process.cwd(), trackedFiles, changedFileMap, openPrs, currentPrNumber, defaultBranch,
+  collect = collectGoDiagrams, warn = console.warn,
+}) {
+  let goReport = { packages: [] };
+  let goDiagramFailed = false;
+  try {
+    goReport = collect(rootDir, [...changedFileMap.keys()]);
+  } catch (error) {
+    goDiagramFailed = true;
+    warn('Go diagram generation failed; omitting diagram comments:', error);
+  }
+
+  const depBody = renderGoDepCommentBody(goReport);
+  const classBody = renderGoClassCommentBody(goReport);
+  const unsurfaced = [...new Set((goReport?.packages ?? []).filter((p) => !p?.depGraph?.trim() && !p?.classDiagram?.trim()).flatMap((p) => p?.skippedFiles ?? []))].sort(compareCodePoint);
+  const goDiagramNote = goDiagramFailed
+    ? 'Go 依存関係図・型の図の生成に失敗したため省略しました（構文エラー等を確認してください）。'
+    : unsurfaced.length > 0
+      ? `構文エラー等により Go 依存関係図・型の図を省略しました（対象: ${formatSkippedFiles(unsurfaced)}）。`
+      : null;
+
+  const treeHtml = renderFileTree(buildFileTree([...trackedFiles, ...changedFileMap.keys()]), changedFileMap);
+  const stackText = renderStackDiagram(openPrs, currentPrNumber, defaultBranch);
+  return { treeBody: renderCommentBody({ treeHtml, stackText, goDiagramNote }), depBody, classBody };
+}
+
 async function main() {
   const token = requireEnv('GITHUB_TOKEN');
   const repository = requireEnv('GITHUB_REPOSITORY');
@@ -639,15 +680,14 @@ async function main() {
   }
 
   const changedFileMap = buildChangedFileMap(rawPrFiles, prUrl);
-  const goReport = collectGoDiagrams(process.cwd(), [...changedFileMap.keys()]);
-  const treeHtml = renderFileTree(
-    buildFileTree([...trackedFiles, ...changedFileMap.keys()]),
+  const { treeBody, depBody, classBody } = buildPrCommentBodies({
+    rootDir: process.cwd(),
+    trackedFiles,
     changedFileMap,
-  );
-  const stackText = renderStackDiagram(openPrs, currentPr.number, defaultBranch);
-  const treeBody = renderCommentBody({ treeHtml, stackText });
-  const depBody = renderGoDepCommentBody(goReport);
-  const classBody = renderGoClassCommentBody(goReport);
+    openPrs,
+    currentPrNumber: currentPr.number,
+    defaultBranch,
+  });
 
   await syncPrComments({
     apiUrl,

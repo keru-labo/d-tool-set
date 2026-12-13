@@ -951,4 +951,16 @@ test('buildPrCommentBodies keeps tree comment and degrades diagram section on br
   assert.equal(failed.treeBody.includes('good.go ◀ [M]') && failed.treeBody.includes('## Go 図'), true);
   assert.equal(failed.depBody, null);
   assert.equal(failed.classBody, null);
+
+  const mixed = buildPrCommentBodies({
+    ...base, changedFileMap: buildChangedFileMap([{ filename: 'good.go', status: 'modified' }], PR_URL),
+    collect: () => ({
+      packages: [
+        { dir: 'modA', depGraph: '', classDiagram: '', cycles: [], skippedFiles: ['modA/wip`<!--.go'] },
+        { dir: 'modB', depGraph: 'graph LR\n    f0["ok.go"]', classDiagram: '', cycles: [] },
+      ],
+    }),
+  });
+  assert.equal(mixed.treeBody.includes('## Go 図') && mixed.treeBody.includes('`modA/wip__!--.go`'), true);
+  assert.equal(mixed.depBody?.includes('["ok.go"]'), true);
 });
