@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -118,5 +121,62 @@ func writeTestWAV(t *testing.T, path string, sampleRate uint32, numSamples int, 
 
 	if err := os.WriteFile(path, file.Bytes(), 0o644); err != nil {
 		t.Fatalf("write wav %s: %v", path, err)
+	}
+}
+
+func TestReadWAVDuration(t *testing.T) {
+	t.Run("plain_pcm16_mono", func(t *testing.T) {
+		plain := filepath.Join(t.TempDir(), "plain.wav")
+		writeTestWAV(t, plain, 16000, 16000*2)
+		dur, err := ReadWAVDuration(plain)
+		if err != nil {
+			t.Fatalf("ReadWAVDuration plain error: %v", err)
+		}
+		if math.Abs(dur-2.0) > 1e-6 {
+			t.Errorf("plain duration = %v, want 2.0", dur)
+		}
+	})
+
+	t.Run("odd_length_list_chunk_padding", func(t *testing.T) {
+		withList := filepath.Join(t.TempDir(), "list.wav")
+		oddLengthListBody := []byte("INFOISFT\x05Lavf1")
+		writeTestWAV(t, withList, 16000, 24000, wavExtraChunk{id: "LIST", body: oddLengthListBody})
+		dur, err := ReadWAVDuration(withList)
+		if err != nil {
+			t.Fatalf("ReadWAVDuration with LIST error: %v", err)
+		}
+		if math.Abs(dur-1.5) > 1e-6 {
+			t.Errorf("withList duration = %v, want 1.5", dur)
+		}
+	})
+
+	t.Run("empty_data_chunk", func(t *testing.T) {
+		emptyData := filepath.Join(t.TempDir(), "empty.wav")
+		writeTestWAV(t, emptyData, 16000, 0)
+		if _, err := ReadWAVDuration(emptyData); err == nil {
+			t.Errorf("ReadWAVDuration with 0-byte data succeeded, want error")
+		}
+	})
+
+	t.Run("invalid_header", func(t *testing.T) {
+		bad := filepath.Join(t.TempDir(), "bad.wav")
+		if err := os.WriteFile(bad, []byte("not a wav file at all"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadWAVDuration(bad); err == nil {
+			t.Errorf("ReadWAVDuration on non-WAV succeeded, want error")
+		}
+	})
+}
+
+func TestWithLibraryPath(t *testing.T) {
+	env1 := withLibraryPath([]string{"PATH=/usr/bin"}, "/opt/whisper/bin")
+	if !slices.Contains(env1, "LD_LIBRARY_PATH=/opt/whisper/bin") {
+		t.Errorf("expected LD_LIBRARY_PATH to be added, got %v", env1)
+	}
+
+	env2 := withLibraryPath([]string{"LD_LIBRARY_PATH=/usr/local/lib"}, "/opt/whisper/bin", "/usr/local/lib")
+	if env2[0] != "LD_LIBRARY_PATH=/usr/local/lib:/opt/whisper/bin" {
+		t.Errorf("LD_LIBRARY_PATH = %q, want deduped append", env2[0])
 	}
 }
