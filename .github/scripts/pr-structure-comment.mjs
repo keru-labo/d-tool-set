@@ -515,6 +515,7 @@ export function collectGoDiagrams(rootDir = process.cwd(), changedPaths = []) {
 
   const stdout = execFileSync('go', ['run', '.', '-root', rootDir, '-changed-stdin'], {
     cwd: GO_DIAGRAMS_DIR,
+    env: { ...process.env, GOWORK: 'off' },
     input: JSON.stringify(paths),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,

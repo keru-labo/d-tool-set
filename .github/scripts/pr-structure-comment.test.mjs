@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -846,4 +846,41 @@ test('real-repo integration renders separate dep and class comments without nest
   const renderOnlyDep = renderGoDepCommentBody(renderOnly);
   assert.ok(renderOnlyDep?.includes('["analyze.go [影響]"]'));
   assert.equal(renderGoClassCommentBody(renderOnly), null);
+});
+
+test('collectGoDiagrams ignores go.work in target repo and GOWORK env', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-comment-gowork-'));
+  const prevGoWork = process.env.GOWORK;
+  t.after(() => {
+    if (prevGoWork === undefined) {
+      delete process.env.GOWORK;
+    } else {
+      process.env.GOWORK = prevGoWork;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  writeFixtureFiles(dir, {
+    'go.work': 'go 1.22\n\nuse ./nonexistent-module\n',
+    'go.mod': 'module example.com/gowork\n\ngo 1.22\n',
+    'app.go': 'package main\n\ntype App struct { Name string }\n',
+  });
+  process.env.GOWORK = join(dir, 'go.work');
+
+  const report = collectGoDiagrams(dir, ['app.go']);
+  assert.equal(report.packages.length, 1);
+  assert.equal(report.packages[0].depGraph.includes('["app.go"]'), true);
+});
+
+test('workflow isolates generator checkout on base branch and cancels superseded runs', () => {
+  const workflow = readFileSync(
+    join(REPO_ROOT, '.github/workflows/pr-structure-comment.yml'),
+    'utf8',
+  );
+  assert.match(workflow, /concurrency:\s*\n\s+group:\s*pr-structure-comment-\$\{\{\s*github\.event\.pull_request\.number\s*\}\}\s*\n\s+cancel-in-progress:\s*true/);
+  assert.match(workflow, /ref:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}[\s\S]*path:\s*_generator/);
+  assert.match(workflow, /ref:\s*refs\/pull\/\$\{\{\s*github\.event\.pull_request\.number\s*\}\}\/head[\s\S]*path:\s*_target/);
+  assert.match(workflow, /working-directory:\s*_target/);
+  assert.match(workflow, /node\s+"?\$\{\{\s*github\.workspace\s*\}\}\/_generator\/\.github\/scripts\/pr-structure-comment\.mjs"?/);
+  assert.match(workflow, /GOWORK:\s*['"]?off['"]?/);
 });
