@@ -14,17 +14,14 @@ func GenerateScopedReport(root string, changedFiles []string) (RepoReport, error
 		}
 		return RepoReport{Packages: []PackageReport{}}, nil
 	}
-	return collectRepoReport(root, collectAncestorDirs(changedSet), func(g *moduleGroup) (PackageReport, bool, error) {
+	return collectRepoReport(root, collectAncestorDirs(changedSet), func(g *moduleGroup) (PackageReport, bool) {
 		inDiff := groupChangedLabels(g, changedSet)
 		if len(inDiff) == 0 {
-			return PackageReport{}, false, nil
+			return PackageReport{}, false
 		}
-		edges, err := prepareGroup(g)
-		if err != nil {
-			return PackageReport{}, false, err
-		}
+		edges := prepareGroup(g)
 		scope := computeOneHopScope(inDiff, edges)
-		return buildPackageReport(g, filterEdgesToScope(edges, scope), scope, inDiff), true, nil
+		return buildPackageReport(g, filterEdgesToScope(edges, scope), scope, inDiff), true
 	})
 }
 
