@@ -995,4 +995,10 @@ test('comment renderers clamp oversized diagrams and file trees to GitHub 65536-
   assert.equal(treeBody.length <= limit, true, `expected <= ${limit}, got ${treeBody.length}`);
   assert.equal(treeBody.startsWith(`${COMMENT_MARKER}\n`), true);
   assert.equal(treeBody.includes('</code></pre>') && treeBody.includes('65,536'), true);
+
+  const bigStack = Array.from({ length: 1500 }, (_, i) => `├──▶ #${i} (branch-${'x'.repeat(40)}-${i})`).join('\n');
+  const stackBody = renderCommentBody({ treeHtml: '.\n└── a.go', stackText: bigStack, goDiagramNote: 'x'.repeat(3000) });
+  assert.equal(stackBody.length <= limit, true, `expected <= ${limit}, got ${stackBody.length}`);
+  assert.equal((stackBody.match(/```/g) ?? []).length % 2, 0);
+  assert.equal(stackBody.includes('</code></pre>') && stackBody.includes('## Go 図') && stackBody.includes('65,536'), true);
 });

@@ -312,6 +312,38 @@ function renderCycleBlock(cycles) {
   return ['循環依存を検出:', ...cycles.map((cycle) => `- ${formatCycle(cycle)}`)].join('\n');
 }
 
+export const MAX_COMMENT_BODY_LENGTH = 65536;
+export const COMMENT_TRUNCATION_NOTE =
+  '注記: GitHub コメントの上限（65,536 文字）を超えるため、一部を省略しました。';
+
+function clampCommentBody(body, maxLength = MAX_COMMENT_BODY_LENGTH) {
+  if (body.length <= maxLength) return body;
+  const suffix = `\n\n${COMMENT_TRUNCATION_NOTE}`;
+  if (maxLength <= suffix.length) return body.slice(0, maxLength);
+  let cut = maxLength - suffix.length;
+  const code = body.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  const nl = body.lastIndexOf('\n', cut);
+  if (nl > 0) cut = nl;
+  return `${body.slice(0, cut)}${suffix}`;
+}
+
+function truncateLines(text, budget) {
+  if (text.length <= budget) return text;
+  const marker = '...（省略）';
+  if (budget <= marker.length) return marker;
+  const limit = budget - marker.length - 1;
+  const kept = [];
+  let used = 0;
+  for (const line of text.split('\n')) {
+    const next = used + (kept.length > 0 ? 1 : 0) + line.length;
+    if (next > limit) break;
+    kept.push(line);
+    used = next;
+  }
+  return kept.length > 0 ? [...kept, marker].join('\n') : marker;
+}
+
 function formatSkippedFiles(files, limit = 5) {
   const clean = files.map((f) => `\`${String(f).replace(/[\r\n`<>]/g, '_')}\``);
   return clean.length <= limit
@@ -335,20 +367,26 @@ function renderPackageDiagramComment(goReport, { marker, heading, note, field, e
   if (note) {
     blocks.push(note);
   }
-  for (const pkg of packages) {
-    if (!single) {
-      blocks.push(`### \`${pkg.dir}\``);
-    }
-    blocks.push(`\`\`\`mermaid\n${pkg[field].trim()}\n\`\`\``);
+  let omitted = false;
+  for (let i = 0; i < packages.length; i += 1) {
+    const pkg = packages[i];
+    const section = [];
+    if (!single) section.push(`### \`${pkg.dir}\``);
+    section.push(`\`\`\`mermaid\n${pkg[field].trim()}\n\`\`\``);
     const suffix = extra?.(pkg);
-    if (suffix) {
-      blocks.push(suffix);
-    }
+    if (suffix) section.push(suffix);
     if (Array.isArray(pkg.skippedFiles) && pkg.skippedFiles.length > 0) {
-      blocks.push(`注記: 構文エラー等により省略したファイル: ${formatSkippedFiles(pkg.skippedFiles)}`);
+      section.push(`注記: 構文エラー等により省略したファイル: ${formatSkippedFiles(pkg.skippedFiles)}`);
+    }
+    const candidate = omitted || i < packages.length - 1 ? [...blocks, ...section, COMMENT_TRUNCATION_NOTE] : [...blocks, ...section];
+    if (candidate.join('\n\n').length <= MAX_COMMENT_BODY_LENGTH) {
+      blocks.push(...section);
+    } else {
+      omitted = true;
     }
   }
-  return blocks.join('\n\n');
+  if (omitted) blocks.push(COMMENT_TRUNCATION_NOTE);
+  return clampCommentBody(blocks.join('\n\n'));
 }
 
 export function renderGoDepCommentBody(goReport) {
@@ -370,7 +408,7 @@ export function renderGoClassCommentBody(goReport) {
   });
 }
 
-export function renderCommentBody({ treeHtml, stackText, goDiagramNote = null }) {
+function formatTreeCommentBody({ treeHtml, stackText, goDiagramNote = null, truncated = false }) {
   const lines = [
     COMMENT_MARKER,
     '',
@@ -390,7 +428,23 @@ export function renderCommentBody({ treeHtml, stackText, goDiagramNote = null })
   if (goDiagramNote) {
     lines.push('', '## Go 図', '', goDiagramNote);
   }
+  if (truncated) lines.push('', COMMENT_TRUNCATION_NOTE);
   return lines.join('\n');
+}
+
+export function renderCommentBody({ treeHtml, stackText, goDiagramNote = null }) {
+  const full = formatTreeCommentBody({ treeHtml, stackText, goDiagramNote });
+  if (full.length <= MAX_COMMENT_BODY_LENGTH) return full;
+  const safeNote =
+    goDiagramNote && goDiagramNote.length > 2000 ? `${goDiagramNote.slice(0, 1990)}...（省略）` : goDiagramNote;
+  const safeStack = truncateLines(stackText, Math.floor(MAX_COMMENT_BODY_LENGTH / 2));
+  const treeBudget =
+    MAX_COMMENT_BODY_LENGTH -
+    formatTreeCommentBody({ treeHtml: '', stackText: safeStack, goDiagramNote: safeNote, truncated: true }).length;
+  const safeTree = truncateLines(treeHtml, treeBudget);
+  return clampCommentBody(
+    formatTreeCommentBody({ treeHtml: safeTree, stackText: safeStack, goDiagramNote: safeNote, truncated: true }),
+  );
 }
 
 export const BOT_LOGIN = 'github-actions[bot]';
