@@ -16,12 +16,23 @@ jobs:
   comment:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout PR head
+      - name: Checkout generator (base)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: _generator
+          persist-credentials: false
+
+      - name: Checkout PR head (data only)
         uses: actions/checkout@v6
         with:
           ref: refs/pull/${{ github.event.pull_request.number }}/head
+          path: _target
+          persist-credentials: false
 
       - name: Update PR structure comment
-        run: node .github/scripts/pr-structure-comment.mjs
+        working-directory: _target
+        run: node "${{ github.workspace }}/_generator/.github/scripts/pr-structure-comment.mjs"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GOWORK: 'off'
