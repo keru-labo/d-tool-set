@@ -327,13 +327,13 @@ test('renderCommentBody starts with hidden marker, wraps tree in pre/code, keeps
   assert.equal(body.includes('## 型の図'), false);
 });
 
-test('findExistingComment locates matching comment, prefers github-actions[bot], and returns null when absent', () => {
+test('findExistingComment matches only github-actions[bot] comments and ignores human quotes', () => {
   assert.equal(findExistingComment([{ id: 1, body: 'unrelated', user: { login: 'octocat' } }]), null);
 
   const single = findExistingComment([
     { id: 10, body: `${COMMENT_MARKER}\nold`, user: { login: 'octocat' } },
   ]);
-  assert.deepEqual(single, { id: 10, body: `${COMMENT_MARKER}\nold` });
+  assert.equal(single, null);
 
   const preferred = findExistingComment([
     { id: 10, body: `${COMMENT_MARKER}\nhuman copy`, user: { login: 'octocat' } },
@@ -883,4 +883,39 @@ test('workflow isolates generator checkout on base branch and cancels superseded
   assert.match(workflow, /working-directory:\s*_target/);
   assert.match(workflow, /node\s+"?\$\{\{\s*github\.workspace\s*\}\}\/_generator\/\.github\/scripts\/pr-structure-comment\.mjs"?/);
   assert.match(workflow, /GOWORK:\s*['"]?off['"]?/);
+});
+
+test('syncPrComments never modifies human comments, removes duplicate bot comments, and avoids same-ID update/delete collisions', async () => {
+  const treeBody = `${COMMENT_MARKER}\n\ntree-new`;
+  const depBody = `${GO_DEP_COMMENT_MARKER}\n\ndep-new`;
+  const api = createMockCommentApi([
+    { id: 1, body: `quote ${COMMENT_MARKER}\n${LEGACY_GO_DIAGRAM_COMMENT_MARKER}`, user: { login: 'octocat' } },
+    { id: 2, body: `${COMMENT_MARKER}\n${LEGACY_GO_DIAGRAM_COMMENT_MARKER}\nold`, user: { login: 'github-actions[bot]' } },
+    { id: 3, body: `${GO_DEP_COMMENT_MARKER}\ndup-1`, user: { login: 'github-actions[bot]' } },
+    { id: 4, body: `${GO_DEP_COMMENT_MARKER}\ndup-2`, user: { login: 'github-actions[bot]' } },
+    { id: 5, body: `${GO_CLASS_COMMENT_MARKER}\n${LEGACY_GO_DIAGRAM_COMMENT_MARKER}`, user: { login: 'github-actions[bot]' } },
+  ]);
+
+  const actions = await syncPrComments({
+    apiUrl: 'https://api.github.com',
+    repository: REPO,
+    prNumber: 88,
+    token: 'test-token',
+    existingComments: [...api.comments],
+    treeBody,
+    depBody,
+    classBody: null,
+    request: api.request,
+    log: () => {},
+  });
+
+  const idsTouched = actions.filter((a) => a.action === 'update' || a.action === 'delete').map((a) => a.commentId);
+  assert.equal(new Set(idsTouched).size, idsTouched.length);
+  assert.equal(api.comments.find((c) => c.id === 1)?.body, `quote ${COMMENT_MARKER}\n${LEGACY_GO_DIAGRAM_COMMENT_MARKER}`);
+  assert.equal(api.comments.find((c) => c.id === 2)?.body, treeBody);
+  assert.deepEqual(
+    api.comments.filter((c) => c.user.login === 'github-actions[bot]').map((c) => c.id),
+    [2, 3],
+  );
+  assert.equal(api.comments.find((c) => c.id === 3)?.body, depBody);
 });
