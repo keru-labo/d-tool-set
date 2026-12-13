@@ -964,3 +964,35 @@ test('buildPrCommentBodies keeps tree comment and degrades diagram section on br
   assert.equal(mixed.treeBody.includes('## Go 図') && mixed.treeBody.includes('`modA/wip__!--.go`'), true);
   assert.equal(mixed.depBody?.includes('["ok.go"]'), true);
 });
+
+test('comment renderers clamp oversized diagrams and file trees to GitHub 65536-char limit with note', () => {
+  const limit = 65536;
+  const bigGraph = `graph LR\n${Array.from({ length: 2000 }, (_, i) => `    f${i}["pkg/very_long_filename_${i}.go"]`).join('\n')}`;
+
+  const singleDep = renderGoDepCommentBody({
+    packages: [{ dir: 'pkg/huge', depGraph: bigGraph, classDiagram: '', cycles: [] }],
+  });
+  assert.ok(singleDep);
+  assert.equal(singleDep.length <= limit, true, `expected <= ${limit}, got ${singleDep.length}`);
+  assert.equal(singleDep.startsWith(`${GO_DEP_COMMENT_MARKER}\n`), true);
+  assert.equal(singleDep.includes('65,536'), true);
+  assert.equal((singleDep.match(/```/g) ?? []).length % 2, 0);
+
+  const multiDep = renderGoDepCommentBody({
+    packages: [
+      { dir: 'pkg/small', depGraph: 'graph LR\n    f0["a.go"]', classDiagram: '', cycles: [] },
+      { dir: 'pkg/huge', depGraph: bigGraph, classDiagram: '', cycles: [] },
+    ],
+  });
+  assert.ok(multiDep);
+  assert.equal(multiDep.length <= limit, true, `expected <= ${limit}, got ${multiDep.length}`);
+  assert.equal(multiDep.includes('### `pkg/small`') && multiDep.includes('65,536'), true);
+  assert.equal(multiDep.includes('### `pkg/huge`'), false);
+  assert.equal((multiDep.match(/```/g) ?? []).length % 2, 0);
+
+  const bigTreeHtml = ['.', ...Array.from({ length: 1200 }, (_, i) => `├── <a href="${PR_URL}/files#diff-${i}">file_${i}.go ◀ [M]</a>`)].join('\n');
+  const treeBody = renderCommentBody({ treeHtml: bigTreeHtml, stackText: 'main ──▶ #1 (big) ◀ このPR' });
+  assert.equal(treeBody.length <= limit, true, `expected <= ${limit}, got ${treeBody.length}`);
+  assert.equal(treeBody.startsWith(`${COMMENT_MARKER}\n`), true);
+  assert.equal(treeBody.includes('</code></pre>') && treeBody.includes('65,536'), true);
+});
