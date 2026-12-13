@@ -37,6 +37,7 @@ type PackageReport struct {
 	DepGraph     string     `json:"depGraph"`
 	ClassDiagram string     `json:"classDiagram"`
 	Cycles       [][]string `json:"cycles"`
+	SkippedFiles []string   `json:"skippedFiles,omitempty"`
 }
 
 type depFile struct {
@@ -96,6 +97,7 @@ type moduleGroup struct {
 	pkgs            []*analyzedPkg
 	pkgByImportPath map[string]*analyzedPkg
 	structClassName map[structKey]string
+	skippedFiles    []string
 }
 
 type analyzedPkg struct {
@@ -137,12 +139,8 @@ type parsedMethod struct {
 }
 
 func GenerateReport(root string) (RepoReport, error) {
-	return collectRepoReport(root, nil, func(g *moduleGroup) (PackageReport, bool, error) {
-		edges, err := prepareGroup(g)
-		if err != nil {
-			return PackageReport{}, false, err
-		}
-		return buildPackageReport(g, edges, nil, nil), true, nil
+	return collectRepoReport(root, nil, func(g *moduleGroup) (PackageReport, bool) {
+		return buildPackageReport(g, prepareGroup(g), nil, nil), true
 	})
 }
 
@@ -161,7 +159,7 @@ func validateRoot(root string) (string, error) {
 func collectRepoReport(
 	root string,
 	allowedDotDirs map[string]struct{},
-	build func(*moduleGroup) (PackageReport, bool, error),
+	build func(*moduleGroup) (PackageReport, bool),
 ) (RepoReport, error) {
 	cleanRoot, err := validateRoot(root)
 	if err != nil {
@@ -175,11 +173,7 @@ func collectRepoReport(
 
 	report := RepoReport{Packages: make([]PackageReport, 0, len(groups))}
 	for _, g := range groups {
-		pkgReport, include, err := build(g)
-		if err != nil {
-			return RepoReport{}, err
-		}
-		if include {
+		if pkgReport, include := build(g); include {
 			report.Packages = append(report.Packages, pkgReport)
 		}
 	}
@@ -367,13 +361,11 @@ func findEnclosingModule(dir, root string, modPaths map[string]string) (string, 
 	}
 }
 
-func prepareGroup(g *moduleGroup) ([]depEdge, error) {
-	if err := parseGroupPass1(g); err != nil {
-		return nil, err
-	}
+func prepareGroup(g *moduleGroup) []depEdge {
+	parseGroupPass1(g)
 	resolveGroupImports(g)
 	assignStructClassNames(g)
-	return analyzeDependenciesPass2(g), nil
+	return analyzeDependenciesPass2(g)
 }
 
 func buildPackageReport(g *moduleGroup, edges []depEdge, scope, inDiff map[string]bool) PackageReport {
@@ -400,17 +392,21 @@ func buildPackageReport(g *moduleGroup, edges []depEdge, scope, inDiff map[strin
 		DepGraph:     renderDepGraph(files, edges, scope != nil),
 		ClassDiagram: renderClassDiagram(structs, compositions, dependencies),
 		Cycles:       detectCycles(labels, edges),
+		SkippedFiles: g.skippedFiles,
 	}
 }
 
-func parseGroupPass1(g *moduleGroup) error {
+func parseGroupPass1(g *moduleGroup) {
 	fset := token.NewFileSet()
 	for _, pkg := range g.pkgs {
+		parsed := pkg.files[:0]
 		for _, f := range pkg.files {
 			astFile, err := parser.ParseFile(fset, f.path, nil, 0)
 			if err != nil {
-				return fmt.Errorf("parse %s: %w", f.path, err)
+				g.skippedFiles = append(g.skippedFiles, f.repoPath)
+				continue
 			}
+			parsed = append(parsed, f)
 			f.astFile = astFile
 			if pkg.pkgName == "" && astFile.Name != nil {
 				pkg.pkgName = astFile.Name.Name
@@ -468,8 +464,9 @@ func parseGroupPass1(g *moduleGroup) error {
 				}
 			}
 		}
+		pkg.files = parsed
 	}
-	return nil
+	slices.Sort(g.skippedFiles)
 }
 
 func resolveGroupImports(g *moduleGroup) {

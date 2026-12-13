@@ -797,3 +797,38 @@ func TestRealRepoSmoke(t *testing.T) {
 		}
 	})
 }
+
+func TestBrokenGoFilesAreSkippedWithoutAbortingReport(t *testing.T) {
+	files := map[string]string{
+		"go.mod":    "module example.com/broken\n\ngo 1.22\n",
+		"good.go":   "package broken\n\ntype Good struct { ID int }\nfunc Run() {}\n",
+		"broken.go": "package broken\n\nfunc Broken( {\n",
+	}
+
+	t.Run("broken file outside diff still generates diagrams for valid diff", func(t *testing.T) {
+		report := mustGenerateScopedReport(t, files, []string{"good.go"})
+		if len(report.Packages) != 1 {
+			t.Fatalf("unexpected packages: %+v", report.Packages)
+		}
+		pkg := report.Packages[0]
+		assertContainsAll(t, "DepGraph", pkg.DepGraph, `["good.go"]`)
+		assertContainsAll(t, "ClassDiagram", pkg.ClassDiagram, "class Good {")
+		if want := []string{"broken.go"}; !reflect.DeepEqual(pkg.SkippedFiles, want) {
+			t.Errorf("SkippedFiles = %v, want %v", pkg.SkippedFiles, want)
+		}
+	})
+
+	t.Run("broken WIP file in diff degrades to empty diagrams with skippedFiles", func(t *testing.T) {
+		report := mustGenerateScopedReport(t, files, []string{"broken.go"})
+		if len(report.Packages) != 1 {
+			t.Fatalf("unexpected packages: %+v", report.Packages)
+		}
+		pkg := report.Packages[0]
+		if pkg.DepGraph != "" || pkg.ClassDiagram != "" || len(pkg.Cycles) != 0 {
+			t.Errorf("expected empty diagrams, got %+v", pkg)
+		}
+		if want := []string{"broken.go"}; !reflect.DeepEqual(pkg.SkippedFiles, want) {
+			t.Errorf("SkippedFiles = %v, want %v", pkg.SkippedFiles, want)
+		}
+	})
+}
