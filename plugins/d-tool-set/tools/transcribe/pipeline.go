@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -187,6 +189,56 @@ func ExtractWAV(ctx context.Context, ffmpegBin, mediaFile, outWAV string, r Time
 		return fmt.Errorf("ffmpeg failed: %w", err)
 	}
 	return nil
+}
+
+func RunWhisper(ctx context.Context, whisperCLI, modelPath, lang, wavPath, outPrefix string) (whisperOutput, error) {
+	resolved, err := exec.LookPath(whisperCLI)
+	if err != nil {
+		return whisperOutput{}, fmt.Errorf("whisper-cli not found (%q): %w", whisperCLI, err)
+	}
+	absCLI, err := filepath.Abs(resolved)
+	if err != nil {
+		absCLI = resolved
+	}
+
+	cmd := exec.CommandContext(ctx, absCLI,
+		"-m", modelPath,
+		"-l", lang,
+		"-f", wavPath,
+		"-oj",
+		"-of", outPrefix,
+		"-np",
+	)
+	if runtime.GOOS == "linux" {
+		dirs := []string{filepath.Dir(absCLI)}
+		if realPath, err := filepath.EvalSymlinks(absCLI); err == nil {
+			realDir := filepath.Dir(realPath)
+			if realDir != dirs[0] {
+				dirs = append(dirs, realDir)
+			}
+		}
+		cmd.Env = withLibraryPath(os.Environ(), dirs...)
+	}
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return whisperOutput{}, fmt.Errorf("whisper-cli failed: %w: %s", err, msg)
+		}
+		return whisperOutput{}, fmt.Errorf("whisper-cli failed: %w", err)
+	}
+
+	jsonPath := outPrefix + ".json"
+	data, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return whisperOutput{}, fmt.Errorf("read whisper output %s: %w", jsonPath, err)
+	}
+	var parsed whisperOutput
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return whisperOutput{}, fmt.Errorf("parse whisper output %s: %w", jsonPath, err)
+	}
+	return parsed, nil
 }
 
 func withLibraryPath(env []string, dirs ...string) []string {
