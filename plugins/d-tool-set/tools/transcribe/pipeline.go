@@ -1,6 +1,13 @@
 package main
 
-import "strings"
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
 
 type TimeRange struct {
 	Start float64
@@ -71,4 +78,81 @@ func ConvertWhisperOutput(file string, start, end float64, raw whisperOutput) Re
 		Segments: segments,
 		Text:     strings.TrimSpace(fullText.String()),
 	}
+}
+
+func ReadWAVDuration(path string) (float64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, fmt.Errorf("open wav: %w", err)
+	}
+	defer f.Close()
+
+	var riffHeader [12]byte
+	if _, err := io.ReadFull(f, riffHeader[:]); err != nil {
+		return 0, fmt.Errorf("read wav header: %w", err)
+	}
+	if string(riffHeader[0:4]) != "RIFF" || string(riffHeader[8:12]) != "WAVE" {
+		return 0, fmt.Errorf("invalid wav header in %s", path)
+	}
+
+	var (
+		hasFmt   bool
+		hasData  bool
+		byteRate uint32
+		dataSize uint32
+		chunkHdr [8]byte
+	)
+
+	for !(hasFmt && hasData) {
+		_, err := io.ReadFull(f, chunkHdr[:])
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				break
+			}
+			return 0, fmt.Errorf("read wav chunk header: %w", err)
+		}
+		chunkSize := binary.LittleEndian.Uint32(chunkHdr[4:8])
+		paddedSize := int64(chunkSize) + int64(chunkSize&1)
+
+		switch string(chunkHdr[0:4]) {
+		case "fmt ":
+			if chunkSize < 16 {
+				return 0, fmt.Errorf("invalid wav fmt chunk size: %d", chunkSize)
+			}
+			var fmtBody [16]byte
+			if _, err := io.ReadFull(f, fmtBody[:]); err != nil {
+				return 0, fmt.Errorf("read wav fmt chunk: %w", err)
+			}
+			byteRate = binary.LittleEndian.Uint32(fmtBody[8:12])
+			hasFmt = true
+			if rem := paddedSize - 16; !hasData && rem > 0 {
+				if _, err := f.Seek(rem, io.SeekCurrent); err != nil {
+					return 0, fmt.Errorf("seek past wav fmt chunk: %w", err)
+				}
+			}
+		case "data":
+			dataSize = chunkSize
+			hasData = true
+			if !hasFmt {
+				if _, err := f.Seek(paddedSize, io.SeekCurrent); err != nil {
+					return 0, fmt.Errorf("seek past wav data chunk: %w", err)
+				}
+			}
+		default:
+			if _, err := f.Seek(paddedSize, io.SeekCurrent); err != nil {
+				return 0, fmt.Errorf("seek past wav %q chunk: %w", chunkHdr[0:4], err)
+			}
+		}
+	}
+
+	if !hasFmt || byteRate == 0 {
+		return 0, fmt.Errorf("wav missing valid fmt chunk")
+	}
+	if !hasData {
+		return 0, fmt.Errorf("wav missing data chunk")
+	}
+	if dataSize == 0 {
+		return 0, fmt.Errorf("extracted audio is empty (start time may be past end of media)")
+	}
+	return float64(dataSize) / float64(byteRate), nil
 }
