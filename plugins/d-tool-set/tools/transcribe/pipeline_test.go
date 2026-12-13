@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -53,5 +56,67 @@ func TestConvertWhisperOutput(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"segments":[]`) {
 		t.Errorf("empty segments JSON = %s, want \"segments\":[]", string(data))
+	}
+}
+
+type wavFmtChunk struct {
+	AudioFormat   uint16
+	Channels      uint16
+	SampleRate    uint32
+	ByteRate      uint32
+	BlockAlign    uint16
+	BitsPerSample uint16
+}
+
+type wavExtraChunk struct {
+	id   string
+	body []byte
+}
+
+func writeTestWAV(t *testing.T, path string, sampleRate uint32, numSamples int, extraChunks ...wavExtraChunk) {
+	t.Helper()
+	const (
+		pcmFormat     uint16 = 1
+		monoChannels  uint16 = 1
+		bitsPerSample uint16 = 16
+		bytesPerFrame uint16 = bitsPerSample / 8 * monoChannels
+		fmtChunkSize  uint32 = 16
+	)
+
+	var body bytes.Buffer
+	body.WriteString("WAVE")
+
+	body.WriteString("fmt ")
+	_ = binary.Write(&body, binary.LittleEndian, fmtChunkSize)
+	_ = binary.Write(&body, binary.LittleEndian, wavFmtChunk{
+		AudioFormat:   pcmFormat,
+		Channels:      monoChannels,
+		SampleRate:    sampleRate,
+		ByteRate:      sampleRate * uint32(bytesPerFrame),
+		BlockAlign:    bytesPerFrame,
+		BitsPerSample: bitsPerSample,
+	})
+
+	for _, c := range extraChunks {
+		body.WriteString(c.id)
+		_ = binary.Write(&body, binary.LittleEndian, uint32(len(c.body)))
+		body.Write(c.body)
+		if len(c.body)%2 == 1 {
+			body.WriteByte(0)
+		}
+	}
+
+	dataSize := uint32(numSamples) * uint32(bytesPerFrame)
+	body.WriteString("data")
+	_ = binary.Write(&body, binary.LittleEndian, dataSize)
+	body.Write(make([]byte, dataSize))
+
+	var file bytes.Buffer
+	file.WriteString("RIFF")
+	_ = binary.Write(&file, binary.LittleEndian, uint32(body.Len()))
+	file.Write(body.Bytes())
+
+	if err := os.WriteFile(path, file.Bytes(), 0o644); err != nil {
+		t.Fatalf("write wav %s: %v", path, err)
 	}
 }
