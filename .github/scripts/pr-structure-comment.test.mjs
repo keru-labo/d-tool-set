@@ -16,6 +16,7 @@ import {
   buildDiffAnchor,
   buildDiffUrl,
   buildFileTree,
+  buildPrCommentBodies,
   collectGoDiagrams,
   findExistingComment,
   formatCycle,
@@ -918,4 +919,36 @@ test('syncPrComments never modifies human comments, removes duplicate bot commen
     [2, 3],
   );
   assert.equal(api.comments.find((c) => c.id === 3)?.body, depBody);
+});
+
+test('buildPrCommentBodies keeps tree comment and degrades diagram section on broken Go files or generator failure', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-comment-broken-go-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFixtureFiles(dir, {
+    'go.mod': 'module example.com/broken\n\ngo 1.22\n',
+    'good.go': 'package broken\n\ntype Good struct { ID int }\n',
+    'wip.go': 'package broken\n\nfunc Broken( {\n',
+  });
+  const base = {
+    rootDir: dir, trackedFiles: ['go.mod', 'good.go', 'wip.go'],
+    openPrs: [{ number: 9, head: 'wip', base: 'main' }], currentPrNumber: 9, defaultBranch: 'main', warn: () => {},
+  };
+
+  const wipOnly = buildPrCommentBodies({ ...base, changedFileMap: buildChangedFileMap([{ filename: 'wip.go', status: 'modified' }], PR_URL) });
+  assert.equal(wipOnly.treeBody.includes('wip.go ◀ [M]') && wipOnly.treeBody.includes('## Go 図') && wipOnly.treeBody.includes('`wip.go`'), true);
+  assert.equal(wipOnly.depBody, null);
+  assert.equal(wipOnly.classBody, null);
+
+  const partial = buildPrCommentBodies({ ...base, changedFileMap: buildChangedFileMap([{ filename: 'good.go', status: 'modified' }], PR_URL) });
+  assert.equal(partial.treeBody.includes('## Go 図'), false);
+  assert.equal(partial.depBody?.includes('["good.go"]') && partial.depBody?.includes('`wip.go`'), true);
+
+  const failed = buildPrCommentBodies({
+    ...base,
+    changedFileMap: buildChangedFileMap([{ filename: 'good.go', status: 'modified' }], PR_URL),
+    collect: () => { throw new Error('go crashed'); },
+  });
+  assert.equal(failed.treeBody.includes('good.go ◀ [M]') && failed.treeBody.includes('## Go 図'), true);
+  assert.equal(failed.depBody, null);
+  assert.equal(failed.classBody, null);
 });
