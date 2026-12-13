@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -23,6 +24,183 @@ Options:
   --no-cache            Bypass cache read and write
   -h, --help            Show this help message
 `
+
+func parseConfig(args []string, getenv func(string) string) (Config, error) {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+
+	var (
+		startStr      string
+		startSet      bool
+		endStr        string
+		endSet        bool
+		lang          = "ja"
+		model         string
+		modelSet      bool
+		whisperCLI    string
+		whisperCLISet bool
+		cacheDir      string
+		noCache       bool
+		positionals   []string
+	)
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positionals = append(positionals, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			positionals = append(positionals, arg)
+			continue
+		}
+
+		spec := strings.TrimPrefix(arg[1:], "-")
+
+		name, val, hasEq := strings.Cut(spec, "=")
+		switch name {
+		case "h", "help":
+			if hasEq {
+				return Config{}, fmt.Errorf("flag --%s does not take a value", name)
+			}
+			return Config{}, errHelp
+		case "no-cache":
+			if hasEq {
+				b, err := strconv.ParseBool(val)
+				if err != nil {
+					return Config{}, fmt.Errorf("invalid boolean value for --no-cache: %q", val)
+				}
+				noCache = b
+			} else {
+				noCache = true
+			}
+		case "start", "end", "lang", "model", "whisper-cli", "cache-dir":
+			if !hasEq {
+				if i+1 >= len(args) {
+					return Config{}, fmt.Errorf("flag --%s requires a value", name)
+				}
+				i++
+				val = args[i]
+			}
+			switch name {
+			case "start":
+				startStr = val
+				startSet = true
+			case "end":
+				endStr = val
+				endSet = true
+			case "lang":
+				lang = val
+			case "model":
+				model = val
+				modelSet = true
+			case "whisper-cli":
+				whisperCLI = val
+				whisperCLISet = true
+			case "cache-dir":
+				cacheDir = val
+			}
+		default:
+			return Config{}, fmt.Errorf("unknown flag: %s", arg)
+		}
+	}
+
+	if len(positionals) == 0 {
+		return Config{}, fmt.Errorf("missing required <media-file> argument")
+	}
+	if len(positionals) > 1 {
+		return Config{}, fmt.Errorf("expected exactly 1 <media-file> argument, got %d", len(positionals))
+	}
+
+	var start float64
+	if startSet {
+		var err error
+		start, err = ParseTimestamp(startStr)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid --start: %w", err)
+		}
+	}
+
+	var endPtr *float64
+	if endSet {
+		endVal, err := ParseTimestamp(endStr)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid --end: %w", err)
+		}
+		if endVal <= start {
+			return Config{}, fmt.Errorf("--end (%v) must be greater than --start (%v)", endVal, start)
+		}
+		endPtr = &endVal
+	}
+
+	if strings.TrimSpace(lang) == "" {
+		return Config{}, fmt.Errorf("--lang must not be empty")
+	}
+
+	if !modelSet {
+		model = getenv("TRANSCRIBE_WHISPER_MODEL")
+	}
+	if strings.TrimSpace(model) == "" {
+		return Config{}, fmt.Errorf("whisper model path is required (--model or TRANSCRIBE_WHISPER_MODEL)")
+	}
+	absModel, err := resolvePath(model, "--model")
+	if err != nil {
+		return Config{}, err
+	}
+	if err := requireRegularFile(absModel, "model"); err != nil {
+		return Config{}, err
+	}
+
+	absMedia, err := filepath.Abs(positionals[0])
+	if err != nil {
+		return Config{}, fmt.Errorf("resolve media path: %w", err)
+	}
+	if err := requireRegularFile(absMedia, "media"); err != nil {
+		return Config{}, err
+	}
+
+	if !whisperCLISet {
+		whisperCLI = getenv("TRANSCRIBE_WHISPER_CLI")
+		if strings.TrimSpace(whisperCLI) == "" {
+			whisperCLI = "whisper-cli"
+		}
+	} else if strings.TrimSpace(whisperCLI) == "" {
+		return Config{}, fmt.Errorf("--whisper-cli must not be empty")
+	}
+	whisperCLI, err = expandHome(whisperCLI)
+	if err != nil {
+		return Config{}, fmt.Errorf("expand --whisper-cli path: %w", err)
+	}
+
+	if cacheDir == "" {
+		if !noCache {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return Config{}, fmt.Errorf("determine home directory for cache: %w", err)
+			}
+			cacheDir = filepath.Join(home, ".cache", "d-tool-set", "transcribe")
+		}
+	} else {
+		cacheDir, err = resolvePath(cacheDir, "--cache-dir")
+		if err != nil {
+			return Config{}, err
+		}
+	}
+
+	return Config{
+		MediaFile: absMedia,
+		Range: TimeRange{
+			Start: start,
+			End:   endPtr,
+		},
+		Lang:       lang,
+		ModelPath:  absModel,
+		WhisperCLI: whisperCLI,
+		CacheDir:   cacheDir,
+		NoCache:    noCache,
+	}, nil
+}
 
 func requireRegularFile(path, label string) error {
 	info, err := os.Stat(path)
