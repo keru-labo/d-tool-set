@@ -379,16 +379,17 @@ export function renderCommentBody({ treeHtml, stackText }) {
   ].join('\n');
 }
 
-export function findExistingComment(comments, marker = COMMENT_MARKER) {
-  const matches = comments.filter(
-    (comment) => typeof comment?.body === 'string' && comment.body.includes(marker),
+export const BOT_LOGIN = 'github-actions[bot]';
+
+function findBotComments(comments, marker) {
+  return comments.filter(
+    (c) => c?.user?.login === BOT_LOGIN && typeof c?.body === 'string' && c.body.includes(marker),
   );
-  if (matches.length === 0) {
-    return null;
-  }
-  const preferred =
-    matches.find((comment) => comment.user?.login === 'github-actions[bot]') ?? matches[0];
-  return { id: preferred.id, body: preferred.body };
+}
+
+export function findExistingComment(comments, marker = COMMENT_MARKER) {
+  const match = findBotComments(comments, marker)[0];
+  return match ? { id: match.id, body: match.body } : null;
 }
 
 export function planCommentAction(comments, { key, marker, body }) {
@@ -407,12 +408,41 @@ export function planCommentAction(comments, { key, marker, body }) {
 }
 
 export function planCommentActions(comments, { treeBody, depBody, classBody }) {
-  return [
+  const specs = [
     { key: 'structure', marker: COMMENT_MARKER, body: treeBody },
     { key: 'go-dep', marker: GO_DEP_COMMENT_MARKER, body: depBody },
     { key: 'go-class', marker: GO_CLASS_COMMENT_MARKER, body: classBody },
     { key: 'go-diagrams-legacy', marker: LEGACY_GO_DIAGRAM_COMMENT_MARKER, body: null },
-  ].map((spec) => planCommentAction(comments, spec));
+  ];
+  const claimed = new Set();
+  const primary = new Map();
+  for (const spec of specs) {
+    const match =
+      spec.body == null ? null : findBotComments(comments, spec.marker).find((c) => !claimed.has(c.id));
+    if (match) {
+      claimed.add(match.id);
+      primary.set(spec.key, match);
+    }
+  }
+
+  const deleted = new Set();
+  const actions = [];
+  for (const spec of specs) {
+    const extras = findBotComments(comments, spec.marker).filter(
+      (c) => !claimed.has(c.id) && !deleted.has(c.id),
+    );
+    if (spec.body != null) {
+      const kept = primary.get(spec.key);
+      actions.push(planCommentAction(kept ? [kept] : [], spec));
+    } else if (extras.length === 0) {
+      actions.push({ key: spec.key, marker: spec.marker, action: 'noop', commentId: null });
+    }
+    for (const c of extras) {
+      deleted.add(c.id);
+      actions.push({ key: spec.key, marker: spec.marker, action: 'delete', commentId: c.id });
+    }
+  }
+  return actions;
 }
 
 export async function syncPrComments({
