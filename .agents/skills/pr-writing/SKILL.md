@@ -2,21 +2,21 @@
 name: pr-writing
 description: >-
   Use when creating or updating a pull request (title and body), checking PR
-  diff size against AGENTS.md, writing verification notes (including stacked
-  PRs), or requesting a PR review in keru-labo/d-tool-set (gh pr create,
-  gh pr edit, PR 作成・更新・タイトル付け・本文チェック・レビュー依頼).
+  diff size (100-line limit) or splitting PRs, writing verification notes
+  (including stacked PRs), or requesting a PR review in keru-labo/d-tool-set
+  (gh pr create, gh pr edit, PR 作成・更新・差分サイズ・100行ルール・本文チェック・レビュー依頼).
 ---
 
 # PR の書き方
 
-`keru-labo/d-tool-set` で PR を作成・更新・レビュー依頼するとき、この手順に従う。
+`keru-labo/d-tool-set` で PR の作成・更新・レビュー依頼や差分サイズ・分割の判断を行うとき、この手順に従う。
 
 ## 適用範囲と優先順位
 
 - このスキルの見出し構成を本リポジトリの PR 本文における唯一の正とする。`poteto-mode` の `Opening a PR` や他スキル、グローバル設定の PR テンプレートより優先する。
 - `## Why`、`## What changed`、`## Scope`、`## Tradeoffs`、`## Blast Radius`、`## Verification`、`## 目的`、`## スタックの位置` など、他テンプレートの見出しを併記・混在させない（`#` や `###` 以降にも置かない）。
 - 既存 PR を更新するときも古い見出しを残さず、この構成へ統一する。
-- 指摘コード（`High-1`、`high-1`、`Medium-1` など大小文字を問わず）や未説明の内部用語は、PR タイトルと本文全体で禁止する。
+- PR タイトルと本文全体で平たい言葉を使い、指摘コード（`High-1`、`high-1`、`Medium-1` など大小文字を問わず）や未説明の内部用語は禁止する。
 
 ## PR タイトル
 
@@ -27,15 +27,15 @@ description: >-
 
 1. 冒頭に `## なんのため` を置き、平たい言葉で書く。この変更が無いと何が起きて困るか、または何ができるようになるかを具体的な場面で示す。
 2. `## 何を変えたか` は要点だけを箇条書き 1〜5 項目（目安 3〜8 行）で書く。ファイルや関数の逐一説明で埋めない。
-3. `## 差分サイズ` に `+<追加> / -<削除>（計 <合計> 行）` 形式で書く（生成ファイル除外時は `（生成ファイル除外: ...）` を併記可）。[AGENTS.md](../../../AGENTS.md) の 100 行ルールを超える場合は、分割できない理由を同じセクションに書く。
+3. `## 差分サイズ` に `+<追加> / -<削除>（計 <合計> 行）` 形式で書く（生成ファイル除外時は `（生成ファイル除外: ...）` を併記可）。追加と削除を合わせて原則 100 行以下とし、超える場合は分割できない理由を同じセクションに書く。
 4. `## 検証` にこの PR 単体で確認した事実を書く。スタック途中で結合・E2E を単体実行できない場合は、単体で確認した範囲と残りの検証を行う後続 PR または先端 PR（`#番号`）を明記する。
 5. 設計判断や境界条件など特に確認してほしい論点があるときだけ任意で `## 見てほしい点` を置く。無い場合は見出しごと省く。
 6. スタック PR では本文末尾に `---` と `次に見る PR → [#番号](URL)` を置く（先端は `スタック先端の PR です。`）。単独 PR では省く。
 7. 作業ログ、試行錯誤の経緯、逐一の修正履歴は書かない。
 
-## 差分サイズの測り方
+## 差分サイズのルールと測り方
 
-[AGENTS.md](../../../AGENTS.md) に従い、テストは含め、生成ファイル（ロックファイルや自動生成コード、`linguist-generated=true` 付きファイル）は除いて数える。2 ドット比較（`<base>..HEAD`）は使わず、最新の `origin/<base>` に対する 3 ドット比較を使う。
+PR の差分は追加と削除を合わせて原則 100 行以下にする。超える場合は分割できない理由を `## 差分サイズ` に書く。テストも行数に含めて数え、生成ファイル（ロックファイルや自動生成コード、`linguist-generated=true` 付きファイル）は数えない。2 ドット比較（`<base>..HEAD`）は使わず、最新の `origin/<base>` に対する 3 ドット比較を使う。
 
 ```bash
 git fetch origin
