@@ -1,0 +1,49 @@
+name: PR Writing Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-writing-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout checker (base)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: _checker
+          persist-credentials: false
+
+      - name: Checkout PR head (data only)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: _target
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check PR title, body, and diff size
+        working-directory: _target
+        run: |
+          checker="${{ github.workspace }}/_checker/.agents/skills/pr-writing/scripts/check-pr.mjs"
+          if [ ! -f "$checker" ]; then
+            echo "::notice::check-pr.mjs is not on default_branch yet; skipping check-pr until merged."
+            exit 0
+          fi
+          node "$checker" --pr "${{ github.event.pull_request.number }}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
