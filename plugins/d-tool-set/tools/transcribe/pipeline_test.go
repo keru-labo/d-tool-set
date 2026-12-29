@@ -375,3 +375,114 @@ func TestPipelineWithFakeFFmpegVerifiesExactArgs(t *testing.T) {
 		"-vn", "-sn", "-dn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
 	})
 }
+
+func TestPipelineCacheJSONRoundTripAndInvalidEntries(t *testing.T) {
+	fx := newPipelineFixture(t, 0, true)
+	templateWAV := filepath.Join(fx.dir, "template-2s.wav")
+	writeTestWAV(t, templateWAV, 16000, 16000*2)
+	deps := ExecDeps{FFmpegBin: writeFakeFFmpegScript(t, fx.dir, "", templateWAV)}
+
+	cacheDir := filepath.Join(fx.dir, "cache")
+	end := 3.0
+	cfg := Config{
+		MediaFile:  fx.media,
+		Range:      TimeRange{Start: 1.0, End: &end},
+		Lang:       "ja",
+		ModelPath:  fx.model,
+		WhisperCLI: fx.whisper,
+		CacheDir:   cacheDir,
+	}
+
+	res1, err := Transcribe(context.Background(), cfg, deps)
+	if err != nil {
+		t.Fatalf("first Transcribe error: %v", err)
+	}
+	if got := readCount(t, fx.countFile); got != 1 {
+		t.Fatalf("after first run, whisper count = %d, want 1", got)
+	}
+
+	info, err := os.Stat(fx.media)
+	if err != nil {
+		t.Fatalf("stat media: %v", err)
+	}
+	key := ComputeCacheKey(CacheKeyInput{
+		File:    cfg.MediaFile,
+		Size:    info.Size(),
+		ModUnix: info.ModTime().UnixNano(),
+		Start:   cfg.Range.Start,
+		End:     cfg.Range.End,
+		Lang:    cfg.Lang,
+		Model:   cfg.ModelPath,
+	})
+	cachePath := FileCache{Dir: cacheDir}.Path(key)
+	raw, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatalf("read cache file: %v", err)
+	}
+	if !bytes.HasSuffix(raw, []byte("\n")) {
+		t.Errorf("cached JSON missing trailing newline: %q", raw)
+	}
+	var decoded Result
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal cached JSON: %v", err)
+	}
+	if decoded.File != res1.File || decoded.Start != res1.Start || decoded.End != res1.End || decoded.Text != res1.Text || !slices.Equal(decoded.Segments, res1.Segments) {
+		t.Fatalf("cached JSON mismatch: got %+v, want %+v", decoded, res1)
+	}
+
+	res2, err := Transcribe(context.Background(), cfg, deps)
+	if err != nil {
+		t.Fatalf("cached Transcribe error: %v", err)
+	}
+	if got := readCount(t, fx.countFile); got != 1 {
+		t.Fatalf("after cache hit, whisper count = %d, want 1", got)
+	}
+	if res2.File != res1.File || res2.Start != res1.Start || res2.End != res1.End || res2.Text != res1.Text || !slices.Equal(res2.Segments, res1.Segments) {
+		t.Fatalf("cache hit mismatch: got %+v, want %+v", res2, res1)
+	}
+
+	legacyJSON := fmt.Sprintf("{\"file\":%q,\"start\":1,\"end\":3,\"text\":\"cached\"}\n", fx.media)
+	if err := os.WriteFile(cachePath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatalf("write legacy cache JSON: %v", err)
+	}
+	legacyRes, err := Transcribe(context.Background(), cfg, deps)
+	if err != nil {
+		t.Fatalf("legacy cached Transcribe error: %v", err)
+	}
+	if got := readCount(t, fx.countFile); got != 1 {
+		t.Fatalf("after legacy cache hit, whisper count = %d, want 1", got)
+	}
+	if legacyRes.Text != "cached" || legacyRes.Segments == nil || len(legacyRes.Segments) != 0 {
+		t.Fatalf("legacy cache result = %+v, want text=cached and non-nil empty segments", legacyRes)
+	}
+	encodedLegacy, err := json.Marshal(legacyRes)
+	if err != nil {
+		t.Fatalf("marshal legacy result: %v", err)
+	}
+	if !strings.Contains(string(encodedLegacy), `"segments":[]`) {
+		t.Errorf("legacy result JSON = %s, want \"segments\":[]", encodedLegacy)
+	}
+
+	for i, invalid := range []string{"{corrupt", "{}"} {
+		wantCount := i + 2
+		if err := os.WriteFile(cachePath, []byte(invalid), 0o644); err != nil {
+			t.Fatalf("write invalid cache %q: %v", invalid, err)
+		}
+		rebuilt, err := Transcribe(context.Background(), cfg, deps)
+		if err != nil {
+			t.Fatalf("Transcribe after invalid cache %q error: %v", invalid, err)
+		}
+		if got := readCount(t, fx.countFile); got != wantCount {
+			t.Fatalf("after invalid cache %q, whisper count = %d, want %d", invalid, got, wantCount)
+		}
+		if rebuilt.Text != res1.Text || !slices.Equal(rebuilt.Segments, res1.Segments) {
+			t.Fatalf("rebuilt result after %q mismatch: got %+v, want %+v", invalid, rebuilt, res1)
+		}
+		if _, err := Transcribe(context.Background(), cfg, deps); err != nil {
+			t.Fatalf("Transcribe after cache repair (%q) error: %v", invalid, err)
+		}
+		if got := readCount(t, fx.countFile); got != wantCount {
+			t.Fatalf("after cache repair (%q), whisper count = %d, want %d", invalid, got, wantCount)
+		}
+	}
+}
