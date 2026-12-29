@@ -74,3 +74,25 @@ test("プレースホルダ判定と指摘コード検出の境界条件を検�
     assert.deepEqual(findJargon(`${token} に対応した。`), [token]);
   }
 });
+
+test("findJargon は URL とインラインコードを除外しつつ通常文とリンク本文の指摘コードは検出する", () => {
+  const allowed = [
+    "詳細は https://github.com/keru-labo/d-tool-set/tree/fix/high-1 を参照",
+    "[変更内容](https://github.com/keru-labo/d-tool-set/tree/fix/low-2)",
+    "https://en.wikipedia.org/wiki/Foo_(medium-3)",
+    "ブランチ `fix/high-1` を削除した",
+    "コマンド ``git branch -D `low-4` `` を実行した",
+    "[`fix/critical-1`](https://example.com/high-2)",
+  ];
+  for (const input of allowed) {
+    assert.deepEqual(findJargon(input), [], input);
+  }
+  assert.deepEqual(validatePrTitle("chore(git): `fix/high-1` ブランチを削除する"), []);
+
+  assert.deepEqual(findJargon("https://example.com/high-1。独立再検査を直す"), ["独立再検査"]);
+  assert.deepEqual(findJargon("[high-1 を直す](https://example.com/low-2)"), ["high-1"]);
+  assert.deepEqual(findJargon("(https://example.com/low-2) high-1 を直す"), ["high-1"]);
+  assert.deepEqual(findJargon("`fix/high-1 を直す"), ["high-1"]);
+  assert.deepEqual(findJargon("`foo` medium-3 `bar`"), ["medium-3"]);
+  assert.deepEqual(findJargon('[説明](https://example.com/low-2 "high-1")'), ["high-1"]);
+});
