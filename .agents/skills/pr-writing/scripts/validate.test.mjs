@@ -27,6 +27,7 @@ test("正当な本文（見てほしい点・インライン3連バッククォ�
     "### 境界条件の確認",
     "",
     "```inline``` の扱いです。",
+    "ブランチ `fix/high-1` と [参照](https://github.com/keru-labo/d-tool-set/tree/fix/low-2) は許可されます。",
     "",
     "````markdown",
     "```markdown",
@@ -91,4 +92,13 @@ test("プレースホルダ・フェンスのみの本文・指摘コード・�
   assert.ok(errs.some((e) => e.includes("### Why")));
   assert.ok(errs.some((e) => e.includes("### 目的")));
   assert.ok(errs.some((e) => e.includes("high-1")));
+
+  const beforeFenceBody = makeBody(
+    "+42 / -3（計 45 行）。",
+    "",
+    "`foo\n```js\nconst x = 1;\n```\nHigh-1 と `fix/low-2` を修正した。"
+  );
+  const beforeFenceErrs = validatePrBody(beforeFenceBody);
+  assert.ok(beforeFenceErrs.some((e) => e.includes("High-1")));
+  assert.equal(beforeFenceErrs.some((e) => e.includes("low-2")), false);
 });

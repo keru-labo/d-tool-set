@@ -1,6 +1,27 @@
 const TITLE_RE = /^(feat|fix|test|refactor|docs|chore)\(([a-z0-9][a-z0-9._/-]*)\):\s+(.+)$/;
 const TICKET_ONLY_RE = /^(?:#\d+|[a-z]+-\d+|pr\s*#?\d+)[\s。、,.!?]*$/i;
 const JARGON_RE = /\b(?:critical|high|medium|low)-\d+\b|独立再検査/gi;
+const STANDALONE_JARGON_RE = new RegExp(`^(?:${JARGON_RE.source})$`, "i");
+const URL_CHAR = String.raw`[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]`;
+const URL_RE = new RegExp(
+  String.raw`https?:\/\/(?:\[[0-9a-f:.]+\])?(?:${URL_CHAR}|\(${URL_CHAR}*\))+`,
+  "gi"
+);
+const INLINE_CODE_RE = /\\[\\`]|(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)|`+/g;
+const QUOTE_PREFIX_RE = /^(?: {0,3}>[ \t]?)+/;
+const TABLE_ROW_RE = /^[ \t]*\|.*\|[ \t]*$/;
+const TABLE_CELL_RE = /(?:\\.?|[^|\\])+/g;
+const SINGLE_LINE_BLOCK_RE = new RegExp(
+  [String.raw`^ {0,3}#{1,6}(?:[ \t]|$)`, "^ {0,3}(?:~{3,}|`{3,}[^`]*$)"].join("|")
+);
+const BLOCK_START_RE = new RegExp(
+  [
+    String.raw`^[ \t]*$`,
+    String.raw`^[ \t]*[-*+](?:[ \t]|$)`,
+    String.raw`^[ \t]*\d{1,9}[.)](?:[ \t]|$)`,
+    String.raw`^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$`,
+  ].join("|")
+);
 
 const TAG_OR_URL_RE = new RegExp(
   [
@@ -29,8 +50,40 @@ const PLACEHOLDER_TOKEN_RE = new RegExp(
   "i"
 );
 
+function sanitizeForJargon(text) {
+  const blocks = [];
+  let openQuoteDepth = -1;
+  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const quote = line.match(QUOTE_PREFIX_RE)?.[0] ?? "";
+    const quoteDepth = (quote.match(/>/g) ?? []).length;
+    const content = line.slice(quote.length);
+    if (TABLE_ROW_RE.test(content)) {
+      blocks.push(...(content.match(TABLE_CELL_RE) ?? []));
+      openQuoteDepth = -1;
+    } else if (SINGLE_LINE_BLOCK_RE.test(content)) {
+      blocks.push(content);
+      openQuoteDepth = -1;
+    } else if (quoteDepth !== openQuoteDepth || BLOCK_START_RE.test(content)) {
+      blocks.push(content);
+      openQuoteDepth = quoteDepth;
+    } else {
+      blocks[blocks.length - 1] += `\n${content}`;
+    }
+  }
+  return blocks
+    .map((block) =>
+      block.replace(INLINE_CODE_RE, (match, ticks, inner) => {
+        if (!ticks) return match;
+        const trimmed = inner.trim();
+        return STANDALONE_JARGON_RE.test(trimmed) ? ` ${trimmed} ` : " ";
+      })
+    )
+    .join("\n")
+    .replace(URL_RE, " ");
+}
+
 export function findJargon(text) {
-  return [...new Set(text.match(JARGON_RE) ?? [])];
+  return [...new Set(sanitizeForJargon(text).match(JARGON_RE) ?? [])];
 }
 
 export function stripMarkup(text) {
