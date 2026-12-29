@@ -1,6 +1,8 @@
 const TITLE_RE = /^(feat|fix|test|refactor|docs|chore)\(([a-z0-9][a-z0-9._/-]*)\):\s+(.+)$/;
 const TICKET_ONLY_RE = /^(?:#\d+|[a-z]+-\d+|pr\s*#?\d+)[\s。、,.!?]*$/i;
 const JARGON_RE = /\b(?:critical|high|medium|low)-\d+\b|独立再検査/gi;
+const URL_CHAR = String.raw`[A-Za-z0-9\-._~:/?#[\]@!$&*+,;=%]`;
+const URL_RE = new RegExp(String.raw`https?:\/\/(?:${URL_CHAR}|\(${URL_CHAR}*\))+`, "gi");
 
 const TAG_OR_URL_RE = new RegExp(
   [
@@ -29,8 +31,44 @@ const PLACEHOLDER_TOKEN_RE = new RegExp(
   "i"
 );
 
+function stripInlineCode(text) {
+  let out = "";
+  for (let i = 0; i < text.length; ) {
+    if (text[i] !== "`") {
+      out += text[i++];
+      continue;
+    }
+    let ticks = 0;
+    while (i + ticks < text.length && text[i + ticks] === "`") ticks++;
+    let close = -1;
+    for (let j = i + ticks; j < text.length; ) {
+      if (text[j] === "\n" && text[j + 1] === "\n") break;
+      if (text[j] !== "`") {
+        j++;
+        continue;
+      }
+      let run = 0;
+      while (j + run < text.length && text[j + run] === "`") run++;
+      if (run === ticks) {
+        close = j + run;
+        break;
+      }
+      j += run;
+    }
+    if (close !== -1) {
+      out += " ";
+      i = close;
+    } else {
+      out += text.slice(i, i + ticks);
+      i += ticks;
+    }
+  }
+  return out;
+}
+
 export function findJargon(text) {
-  return [...new Set(text.match(JARGON_RE) ?? [])];
+  const sanitized = stripInlineCode(text.replace(/\r\n?/g, "\n")).replace(URL_RE, " ");
+  return [...new Set(sanitized.match(JARGON_RE) ?? [])];
 }
 
 export function stripMarkup(text) {

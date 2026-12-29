@@ -27,6 +27,7 @@ test("正当な本文（見てほしい点・インライン3連バッククォ�
     "### 境界条件の確認",
     "",
     "```inline``` の扱いです。",
+    "ブランチ `fix/high-1` と [参照](https://github.com/keru-labo/d-tool-set/tree/fix/low-2) は許可されます。",
     "",
     "````markdown",
     "```markdown",
