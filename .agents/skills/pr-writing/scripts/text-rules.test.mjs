@@ -94,6 +94,7 @@ test("findJargon は URL とインラインコードを除外しつつ通常文�
     "エスケープされた \\` の後に `fix/high-1` を削除した",
     "\\\\`fix/high-1`",
     "\\``fix/high-1`",
+    "| `fix/high-1\\|bar` | ok |",
   ];
   for (const input of allowed) {
     assert.deepEqual(findJargon(input), [], input);
@@ -144,6 +145,9 @@ test("findJargon は未閉鎖バッククォートの走査をブロック境界
     "1) `foo\n  2) High-1 と `fix/low-2`",
     "### `foo\nHigh-1 と `fix/low-2` を修正した",
     "| 1 | `foo |\n| 2 | High-1 と `fix/low-2` |",
+    "| `foo | High-1 | `fix/low-2` |",
+    "| `foo\\\\| High-1 | `fix/low-2` |",
+    "||\nHigh-1",
     "`foo\n```js\nconst x = 1;\n```\nHigh-1 と `fix/low-2`",
     ...["   \n", "# ", "###### ", "> ", "---\n", "***\n", "___\n"].map(
       (b) => `\`foo\n${b}High-1 と \`fix/low-2\``
