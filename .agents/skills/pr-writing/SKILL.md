@@ -36,11 +36,11 @@ description: >-
 
 ## 差分サイズのルールと測り方
 
-PR の差分は追加と削除を合わせて原則 100 行以下にする。超える場合は分割できない理由を `## 差分サイズ` に書く。テストも行数に含めて数え、生成ファイル（ロックファイルや自動生成コード、`linguist-generated=true` 付きファイル）は数えない。2 ドット比較（`<base>..HEAD`）は使わず、最新の `origin/<base>` に対する 3 ドット比較を使う。
+PR の差分は追加と削除を合わせて原則 100 行以下にする。超える場合は分割できない理由を `## 差分サイズ` に書く。テストも行数に含めて数え、生成ファイルは数えない。2 ドット比較（`<base>..HEAD`）は使わず、[scripts/check-pr.mjs](./scripts/check-pr.mjs) で最新の `origin/<base>` に対する 3 ドット比較（`origin/<base>...HEAD`）を行う。生成ファイル除外パターンは [scripts/diff-stat.mjs](./scripts/diff-stat.mjs)、`linguist-generated=true` 判定は [scripts/git-diff.mjs](./scripts/git-diff.mjs) で管理する。
 
 ```bash
 git fetch origin
-git diff --shortstat origin/<base>...HEAD
+node .agents/skills/pr-writing/scripts/check-pr.mjs --stat-only --base <base>
 ```
 
 ## 書き方の対比
@@ -87,7 +87,11 @@ PR URL に加えて次を 1〜2 文で添える。
 
 ## 提出前チェック
 
-- `## なんのため` の 1 文目がファイル名・関数名・実装作業だけになっておらず、コードを知らない人にも困りごとや効果が伝わるか。
-- `## 何を変えたか` がファイル・関数単位の逐一説明や作業ログになっていないか。
-- PR タイトルが `<type>(<scope>): <変更内容>` で平たい言葉になっているか。
-- `## 差分サイズ` が `origin/<base>...HEAD` の実測と一致し、100 行超なら理由が書かれているか。
+1. [scripts/check-pr.mjs](./scripts/check-pr.mjs) でタイトル・見出し構成・指摘コード・差分サイズ一致・100 行超の理由を機械チェックする（既存 PR は `--pr <PR番号>`）。
+   ```bash
+   node .agents/skills/pr-writing/scripts/check-pr.mjs --base <base> --title "<タイトル>" --body-file <本文ファイル>
+   ```
+2. 機械判定できない 3 点を目視確認する。
+   - `## なんのため` の 1 文目がファイル名・関数名・実装作業だけになっておらず、コードを知らない人にも困りごとや効果が伝わるか。
+   - `## 何を変えたか` がファイル・関数単位の逐一説明や作業ログになっていないか。
+   - PR タイトルが変更内容を平たい言葉で 1 行に表しているか。
