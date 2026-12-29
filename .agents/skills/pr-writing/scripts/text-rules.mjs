@@ -9,12 +9,10 @@ const URL_RE = new RegExp(
 );
 const INLINE_CODE_RE = /\\[\\`]|(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)|`+/g;
 const QUOTE_PREFIX_RE = /^(?: {0,3}>[ \t]?)+/;
+const TABLE_ROW_RE = /^[ \t]*\|.*\|[ \t]*$/;
+const TABLE_CELL_RE = /(?:\\.?|[^|\\])+/g;
 const SINGLE_LINE_BLOCK_RE = new RegExp(
-  [
-    String.raw`^ {0,3}#{1,6}(?:[ \t]|$)`,
-    "^ {0,3}(?:~{3,}|`{3,}[^`]*$)",
-    String.raw`^[ \t]*\|.*\|[ \t]*$`,
-  ].join("|")
+  [String.raw`^ {0,3}#{1,6}(?:[ \t]|$)`, "^ {0,3}(?:~{3,}|`{3,}[^`]*$)"].join("|")
 );
 const BLOCK_START_RE = new RegExp(
   [
@@ -60,8 +58,11 @@ function sanitizeForJargon(text) {
     const quote = line.match(QUOTE_PREFIX_RE)?.[0] ?? "";
     const quoteDepth = (quote.match(/>/g) ?? []).length;
     const content = line.slice(quote.length);
-    const isSingleLine = SINGLE_LINE_BLOCK_RE.test(content);
-    if (
+    const isTableRow = TABLE_ROW_RE.test(content);
+    const isSingleLine = isTableRow || SINGLE_LINE_BLOCK_RE.test(content);
+    if (isTableRow) {
+      blocks.push(...(content.match(TABLE_CELL_RE) ?? []));
+    } else if (
       quoteDepth !== prevDepth ||
       isSingleLine ||
       prevSingleLine ||
