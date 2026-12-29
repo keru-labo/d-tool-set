@@ -1,8 +1,11 @@
 const TITLE_RE = /^(feat|fix|test|refactor|docs|chore)\(([a-z0-9][a-z0-9._/-]*)\):\s+(.+)$/;
 const TICKET_ONLY_RE = /^(?:#\d+|[a-z]+-\d+|pr\s*#?\d+)[\s。、,.!?]*$/i;
 const JARGON_RE = /\b(?:critical|high|medium|low)-\d+\b|独立再検査/gi;
+const STANDALONE_JARGON_RE = new RegExp(`^(?:${JARGON_RE.source})$`, "i");
 const URL_CHAR = String.raw`[A-Za-z0-9\-._~:/?#[\]@!$&*+,;=%]`;
 const URL_RE = new RegExp(String.raw`https?:\/\/(?:${URL_CHAR}|\(${URL_CHAR}*\))+`, "gi");
+const BLOCK_BOUNDARY_RE =
+  /^[ \t]*(?:$|[-*+][ \t]|\d+[.)][ \t]|#{1,6}(?:[ \t]|$)|>|([-*_])(?:[ \t]*\1){2,}[ \t]*$)/;
 
 const TAG_OR_URL_RE = new RegExp(
   [
@@ -42,7 +45,11 @@ function stripInlineCode(text) {
     while (i + ticks < text.length && text[i + ticks] === "`") ticks++;
     let close = -1;
     for (let j = i + ticks; j < text.length; ) {
-      if (text[j] === "\n" && text[j + 1] === "\n") break;
+      if (text[j] === "\n") {
+        const nextEnd = text.indexOf("\n", j + 1);
+        const nextLine = text.slice(j + 1, nextEnd === -1 ? text.length : nextEnd);
+        if (BLOCK_BOUNDARY_RE.test(nextLine)) break;
+      }
       if (text[j] !== "`") {
         j++;
         continue;
@@ -56,7 +63,8 @@ function stripInlineCode(text) {
       j += run;
     }
     if (close !== -1) {
-      out += " ";
+      const inner = text.slice(i + ticks, close - ticks).trim();
+      out += STANDALONE_JARGON_RE.test(inner) ? ` ${inner} ` : " ";
       i = close;
     } else {
       out += text.slice(i, i + ticks);
