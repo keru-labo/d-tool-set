@@ -80,32 +80,55 @@ test("findJargon は URL とインラインコードを除外しつつ通常文�
     "詳細は https://github.com/keru-labo/d-tool-set/tree/fix/high-1 を参照",
     "[変更内容](https://github.com/keru-labo/d-tool-set/tree/fix/low-2)",
     "https://en.wikipedia.org/wiki/Foo_(medium-3)",
+    "https://en.wikipedia.org/wiki/Murphy's_law#high-1",
+    "http://[::1]:8080/high-1",
     "ブランチ `fix/high-1` を削除した",
     "コマンド ``git branch -D `low-4` `` を実行した",
+    "``fix/```high-1``",
     "[`fix/critical-1`](https://example.com/high-2)",
     "`high-1.md` と `https://example.com/high-1`",
     "`git branch\n-D fix/high-1`",
+    "`cmd\n| grep fix/high-1`",
     "- コマンド `git branch -D\n  fix/high-1` を実行した",
+    "> コマンド `git branch -D\n> fix/high-1` を実行した",
+    "エスケープされた \\` の後に `fix/high-1` を削除した",
+    "\\\\`fix/high-1`",
+    "\\``fix/high-1`",
   ];
   for (const input of allowed) {
     assert.deepEqual(findJargon(input), [], input);
   }
   assert.deepEqual(validatePrTitle("chore(git): `fix/high-1` ブランチを削除する"), []);
 
-  assert.deepEqual(findJargon("https://example.com/high-1。独立再検査を直す"), ["独立再検査"]);
-  assert.deepEqual(findJargon("[high-1 を直す](https://example.com/low-2)"), ["high-1"]);
-  assert.deepEqual(findJargon("(https://example.com/low-2) high-1 を直す"), ["high-1"]);
-  assert.deepEqual(findJargon("`fix/high-1 を直す"), ["high-1"]);
-  assert.deepEqual(findJargon("`foo` medium-3 `bar`"), ["medium-3"]);
-  assert.deepEqual(findJargon('[説明](https://example.com/low-2 "high-1")'), ["high-1"]);
+  const detected = [
+    ["https://example.com/high-1。独立再検査を直す", "独立再検査"],
+    ["[high-1 を直す](https://example.com/low-2)", "high-1"],
+    ["(https://example.com/low-2) high-1 を直す", "high-1"],
+    ["参照先https://example.com/foo[High-1の修正](https://example.com/bar)", "High-1"],
+    ["[https://example.com/a][high-1]", "high-1"],
+    ["[https://example.com/foo](high-1)", "high-1"],
+    ["`fix/high-1 を直す", "high-1"],
+    ["`foo` medium-3 `bar`", "medium-3"],
+    ['[説明](https://example.com/low-2 "high-1")', "high-1"],
+    ["バッククォート (\\`) の処理で High-1 を直し、別の (\\`) も直した", "High-1"],
+    ["`\\` High-1", "High-1"],
+  ];
+  for (const [input, expected] of detected) {
+    assert.deepEqual(findJargon(input), [expected], input);
+  }
 });
 
 test("findJargon はバッククォートで囲った単体の指摘コードを検出する", () => {
-  for (const [input, expected] of [
-    ["`High-1`", "High-1"], ["`high-1`", "high-1"], ["``High-1``", "High-1"],
-    ["` High-1 `", "High-1"], ["`独立再検査`", "独立再検査"],
-    ["foo`High-1`bar", "High-1"], ["[`High-1`](https://example.com/low-2)", "High-1"],
-  ]) {
+  const cases = [
+    ["`High-1`", "High-1"],
+    ["`high-1`", "high-1"],
+    ["``High-1``", "High-1"],
+    ["` High-1 `", "High-1"],
+    ["`独立再検査`", "独立再検査"],
+    ["foo`High-1`bar", "High-1"],
+    ["[`High-1`](https://example.com/low-2)", "High-1"],
+  ];
+  for (const [input, expected] of cases) {
     assert.deepEqual(findJargon(input), [expected], input);
   }
   assert.ok(validatePrTitle("fix(ci): `High-1` を修正する").some((e) => e.includes("High-1")));
@@ -116,8 +139,12 @@ test("findJargon は未閉鎖バッククォートの走査をブロック境界
     "- `foo\n- High-1 と `fix/low-2` を修正した",
     "- `foo の説明\n- High-1 を修正した\n- `bar` の説明",
     "- `foo\n  - High-1 と `fix/low-2`",
+    "> - `foo\n> - High-1 と `fix/low-2`",
     "1. `foo\n2. High-1 と `fix/low-2`",
     "1) `foo\n  2) High-1 と `fix/low-2`",
+    "### `foo\nHigh-1 と `fix/low-2` を修正した",
+    "| 1 | `foo |\n| 2 | High-1 と `fix/low-2` |",
+    "`foo\n```js\nconst x = 1;\n```\nHigh-1 と `fix/low-2`",
     ...["   \n", "# ", "###### ", "> ", "---\n", "***\n", "___\n"].map(
       (b) => `\`foo\n${b}High-1 と \`fix/low-2\``
     ),
