@@ -1,6 +1,12 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func floatPtr(v float64) *float64 { return &v }
 
@@ -51,5 +57,55 @@ func TestComputeCacheKey(t *testing.T) {
 	endNil.End = nil
 	if ComputeCacheKey(endZero) == ComputeCacheKey(endNil) {
 		t.Errorf("End=0 and End=nil must produce distinct cache keys")
+	}
+}
+
+func TestFileCacheSaveLoad(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nested", "cache")
+	cache := FileCache{Dir: dir}
+	key := "deadbeef"
+
+	if got, ok, err := cache.Load(key); err != nil || ok || got != nil {
+		t.Fatalf("initial Load = (%q, %v, %v), want (nil, false, nil)", got, ok, err)
+	}
+
+	want := []byte("{\"file\":\"/tmp/a.wav\",\"text\":\"hello\"}\n")
+	if err := cache.Save(key, want); err != nil {
+		t.Fatalf("Save error: %v", err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir error: %v", err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp.") {
+			t.Errorf("leftover temp file in cache dir: %s", e.Name())
+		}
+	}
+
+	got, ok, err := cache.Load(key)
+	if err != nil || !ok {
+		t.Fatalf("Load after Save = (_, %v, %v), want hit", ok, err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("Load mismatch: got %q, want %q", got, want)
+	}
+
+	updated := []byte("{\"file\":\"/tmp/b.wav\",\"text\":\"updated\"}\n")
+	if err := cache.Save(key, updated); err != nil {
+		t.Fatalf("overwrite Save error: %v", err)
+	}
+	got, ok, err = cache.Load(key)
+	if err != nil || !ok || !bytes.Equal(got, updated) {
+		t.Fatalf("Load after overwrite = (%q, %v, %v), want (%q, true, nil)", got, ok, err, updated)
+	}
+
+	dirKey := "is-a-dir"
+	if err := os.Mkdir(cache.Path(dirKey), 0o755); err != nil {
+		t.Fatalf("mkdir at cache path: %v", err)
+	}
+	if _, ok, err := cache.Load(dirKey); err == nil || ok {
+		t.Fatalf("Load on directory = (_, %v, %v), want error", ok, err)
 	}
 }
