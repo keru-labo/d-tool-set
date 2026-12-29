@@ -41,3 +41,63 @@ transcribe <media-file> [--start T] [--end T] [--lang ja] [--model PATH] [--whis
 | `--cache-dir DIR` | `~/.cache/d-tool-set/transcribe` | キャッシュ保存先ディレクトリ。 |
 | `--no-cache` | `false` | キャッシュの読み込みと保存を無効化する。 |
 
+### 実行例
+
+```bash
+./transcribe /path/to/audio.wav \
+	--start 5 \
+	--end 12 \
+	--lang ja \
+	--model /path/to/ggml-large-v3-turbo-q5_0.bin \
+	--whisper-cli /path/to/whisper-cli
+```
+
+環境変数でモデルと実行ファイルを指定する例:
+
+```bash
+export TRANSCRIBE_WHISPER_MODEL=/path/to/ggml-large-v3-turbo-q5_0.bin
+export TRANSCRIBE_WHISPER_CLI=/path/to/whisper-cli
+./transcribe /path/to/audio.wav --start 00:00:05 --end 00:00:12
+```
+
+### 出力仕様
+
+成功時は標準出力へ JSON のみを 1 行で出力し、終了コード `0` で終了する。時刻はすべて元ファイル先頭を `0` とする絶対時刻（秒）。
+
+```json
+{
+	"file": "/path/to/audio.wav",
+	"start": 5,
+	"end": 12,
+	"segments": [
+		{"start": 5, "end": 7, "text": "ぶら下がっている"},
+		{"start": 7, "end": 10, "text": "この時かぶった傘が少し動いた"}
+	],
+	"text": "ぶら下がっているこの時かぶった傘が少し動いた"
+}
+```
+
+失敗時は標準エラー出力へメッセージを出力し、非ゼロの終了コードで終了する。このとき標準出力は空になる。
+
+### キャッシュ
+
+結果 JSON は次の 7 要素の SHA-256 をキーにして `--cache-dir` へ保存する。
+
+- 入力ファイルの絶対パス
+- ファイルサイズ
+- 更新時刻（ナノ秒）
+- `start`
+- `end`（省略時は末尾指定として区別）
+- `lang`
+- モデルファイルの絶対パス
+
+一時ファイルへの書き込み後にリネームして保存する。
+
+## テスト
+
+テストはネットワークと実モデルを使わず、`whisper-cli` のスタブ実行ファイルでパイプラインを検証する。
+
+```bash
+cd plugins/d-tool-set/tools/transcribe
+go test ./...
+```
