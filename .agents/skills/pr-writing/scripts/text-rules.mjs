@@ -2,10 +2,28 @@ const TITLE_RE = /^(feat|fix|test|refactor|docs|chore)\(([a-z0-9][a-z0-9._/-]*)\
 const TICKET_ONLY_RE = /^(?:#\d+|[a-z]+-\d+|pr\s*#?\d+)[\s。、,.!?]*$/i;
 const JARGON_RE = /\b(?:critical|high|medium|low)-\d+\b|独立再検査/gi;
 const STANDALONE_JARGON_RE = new RegExp(`^(?:${JARGON_RE.source})$`, "i");
-const URL_CHAR = String.raw`[A-Za-z0-9\-._~:/?#[\]@!$&*+,;=%]`;
-const URL_RE = new RegExp(String.raw`https?:\/\/(?:${URL_CHAR}|\(${URL_CHAR}*\))+`, "gi");
-const BLOCK_BOUNDARY_RE =
-  /^[ \t]*(?:$|[-*+][ \t]|\d+[.)][ \t]|#{1,6}(?:[ \t]|$)|>|([-*_])(?:[ \t]*\1){2,}[ \t]*$)/;
+const URL_CHAR = String.raw`[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]`;
+const URL_RE = new RegExp(
+  String.raw`https?:\/\/(?:\[[0-9a-f:.]+\])?(?:${URL_CHAR}|\(${URL_CHAR}*\))+`,
+  "gi"
+);
+const INLINE_CODE_RE = /\\[\\`]|(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)|`+/g;
+const QUOTE_PREFIX_RE = /^(?: {0,3}>[ \t]?)+/;
+const SINGLE_LINE_BLOCK_RE = new RegExp(
+  [
+    String.raw`^ {0,3}#{1,6}(?:[ \t]|$)`,
+    "^ {0,3}(?:~{3,}|`{3,}[^`]*$)",
+    String.raw`^[ \t]*\|.*\|[ \t]*$`,
+  ].join("|")
+);
+const BLOCK_START_RE = new RegExp(
+  [
+    String.raw`^[ \t]*$`,
+    String.raw`^[ \t]*[-*+](?:[ \t]|$)`,
+    String.raw`^[ \t]*\d{1,9}[.)](?:[ \t]|$)`,
+    String.raw`^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$`,
+  ].join("|")
+);
 
 const TAG_OR_URL_RE = new RegExp(
   [
@@ -34,49 +52,42 @@ const PLACEHOLDER_TOKEN_RE = new RegExp(
   "i"
 );
 
-function stripInlineCode(text) {
-  let out = "";
-  for (let i = 0; i < text.length; ) {
-    if (text[i] !== "`") {
-      out += text[i++];
-      continue;
-    }
-    let ticks = 0;
-    while (i + ticks < text.length && text[i + ticks] === "`") ticks++;
-    let close = -1;
-    for (let j = i + ticks; j < text.length; ) {
-      if (text[j] === "\n") {
-        const nextEnd = text.indexOf("\n", j + 1);
-        const nextLine = text.slice(j + 1, nextEnd === -1 ? text.length : nextEnd);
-        if (BLOCK_BOUNDARY_RE.test(nextLine)) break;
-      }
-      if (text[j] !== "`") {
-        j++;
-        continue;
-      }
-      let run = 0;
-      while (j + run < text.length && text[j + run] === "`") run++;
-      if (run === ticks) {
-        close = j + run;
-        break;
-      }
-      j += run;
-    }
-    if (close !== -1) {
-      const inner = text.slice(i + ticks, close - ticks).trim();
-      out += STANDALONE_JARGON_RE.test(inner) ? ` ${inner} ` : " ";
-      i = close;
+function sanitizeForJargon(text) {
+  const blocks = [];
+  let prevDepth = -1;
+  let prevSingleLine = false;
+  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const quote = line.match(QUOTE_PREFIX_RE)?.[0] ?? "";
+    const quoteDepth = (quote.match(/>/g) ?? []).length;
+    const content = line.slice(quote.length);
+    const isSingleLine = SINGLE_LINE_BLOCK_RE.test(content);
+    if (
+      quoteDepth !== prevDepth ||
+      isSingleLine ||
+      prevSingleLine ||
+      BLOCK_START_RE.test(content)
+    ) {
+      blocks.push(content);
     } else {
-      out += text.slice(i, i + ticks);
-      i += ticks;
+      blocks[blocks.length - 1] += `\n${content}`;
     }
+    prevDepth = quoteDepth;
+    prevSingleLine = isSingleLine;
   }
-  return out;
+  return blocks
+    .map((block) =>
+      block.replace(INLINE_CODE_RE, (match, ticks, inner) => {
+        if (!ticks) return match;
+        const trimmed = inner.trim();
+        return STANDALONE_JARGON_RE.test(trimmed) ? ` ${trimmed} ` : " ";
+      })
+    )
+    .join("\n")
+    .replace(URL_RE, " ");
 }
 
 export function findJargon(text) {
-  const sanitized = stripInlineCode(text.replace(/\r\n?/g, "\n")).replace(URL_RE, " ");
-  return [...new Set(sanitized.match(JARGON_RE) ?? [])];
+  return [...new Set(sanitizeForJargon(text).match(JARGON_RE) ?? [])];
 }
 
 export function stripMarkup(text) {

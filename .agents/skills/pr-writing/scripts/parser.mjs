@@ -26,6 +26,7 @@ export function parseSections(body) {
     const open = line.match(FENCE_OPEN_RE);
     if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
       fence = { char: open[1][0], length: open[1].length, line: i + 1 };
+      plainLines.push("");
       if (headings.length === 0) {
         hasLeadingContent = true;
       }
