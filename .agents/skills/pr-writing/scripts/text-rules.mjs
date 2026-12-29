@@ -52,28 +52,23 @@ const PLACEHOLDER_TOKEN_RE = new RegExp(
 
 function sanitizeForJargon(text) {
   const blocks = [];
-  let prevDepth = -1;
-  let prevSingleLine = false;
+  let openQuoteDepth = -1;
   for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
     const quote = line.match(QUOTE_PREFIX_RE)?.[0] ?? "";
     const quoteDepth = (quote.match(/>/g) ?? []).length;
     const content = line.slice(quote.length);
-    const isTableRow = TABLE_ROW_RE.test(content);
-    const isSingleLine = isTableRow || SINGLE_LINE_BLOCK_RE.test(content);
-    if (isTableRow) {
+    if (TABLE_ROW_RE.test(content)) {
       blocks.push(...(content.match(TABLE_CELL_RE) ?? []));
-    } else if (
-      quoteDepth !== prevDepth ||
-      isSingleLine ||
-      prevSingleLine ||
-      BLOCK_START_RE.test(content)
-    ) {
+      openQuoteDepth = -1;
+    } else if (SINGLE_LINE_BLOCK_RE.test(content)) {
       blocks.push(content);
+      openQuoteDepth = -1;
+    } else if (quoteDepth !== openQuoteDepth || BLOCK_START_RE.test(content)) {
+      blocks.push(content);
+      openQuoteDepth = quoteDepth;
     } else {
       blocks[blocks.length - 1] += `\n${content}`;
     }
-    prevDepth = quoteDepth;
-    prevSingleLine = isSingleLine;
   }
   return blocks
     .map((block) =>
