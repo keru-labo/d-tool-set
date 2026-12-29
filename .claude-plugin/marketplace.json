@@ -9,7 +9,7 @@
     {
       "name": "d-tool-set",
       "source": "./plugins/d-tool-set",
-      "description": "Range-scoped audio transcription skill and companion CLI contract for computer-use video and audio editing agents.",
+      "description": "Range-scoped audio transcription skill and companion CLI for computer-use video and audio editing agents.",
       "version": "0.1.0"
     }
   ]
