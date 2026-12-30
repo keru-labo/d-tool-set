@@ -780,4 +780,65 @@ func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
 			t.Errorf("stderr = %q, want stub error detail", errBuf.String())
 		}
 	})
+
+	t.Run("speech_default_end_to_end_and_cache", func(t *testing.T) {
+		dir := t.TempDir()
+		media := filepath.Join(dir, "sample.wav")
+		writeTestWAV(t, media, 16000, 16000*3)
+		countFile := filepath.Join(dir, "speech-count.txt")
+		fakeSpeech := writeFakeSpeechScript(t, dir, "fake-speech", countFile, "", "言いたかった", 0)
+		cacheDir := filepath.Join(dir, "cache")
+
+		out1 := mustRunCLI(t, []string{
+			media,
+			"--start", "0.5",
+			"--speech-cli", fakeSpeech,
+			"--cache-dir", cacheDir,
+		})
+		if got := readCount(t, countFile); got != 1 {
+			t.Fatalf("after speech run 1, count = %d, want 1", got)
+		}
+		var res Result
+		if err := json.Unmarshal([]byte(out1), &res); err != nil {
+			t.Fatalf("invalid JSON (%q): %v", out1, err)
+		}
+		if res.File != media || res.Start != 0.5 || res.End != 3.0 || res.Text != "言いたかった" {
+			t.Errorf("unexpected speech result: %+v", res)
+		}
+		if len(res.Segments) != 2 || res.Segments[0].Start != 0.5 || res.Segments[0].End != 0.88 || res.Segments[1].End != 1.7 {
+			t.Errorf("unexpected speech segments: %+v", res.Segments)
+		}
+
+		out2 := mustRunCLI(t, []string{
+			media,
+			"--start", "0.5",
+			"--speech-cli", fakeSpeech,
+			"--cache-dir", cacheDir,
+		})
+		if got := readCount(t, countFile); got != 1 {
+			t.Fatalf("after speech cache hit, count = %d, want 1", got)
+		}
+		if out1 != out2 {
+			t.Errorf("cached speech stdout mismatch:\nrun1: %s\nrun2: %s", out1, out2)
+		}
+	})
+
+	t.Run("failing_speech_leaves_stdout_empty", func(t *testing.T) {
+		dir := t.TempDir()
+		media := filepath.Join(dir, "sample.wav")
+		writeTestWAV(t, media, 16000, 16000*2)
+		fakeSpeech := writeFakeSpeechScript(t, dir, "fake-speech-fail", "", "", "", 3)
+
+		var out, errBuf bytes.Buffer
+		args := []string{media, "--speech-cli", fakeSpeech, "--no-cache"}
+		if code := run(args, nil, &out, &errBuf); code == 0 {
+			t.Fatalf("failing speech succeeded unexpectedly")
+		}
+		if out.Len() != 0 {
+			t.Errorf("failure wrote to stdout: %q", out.String())
+		}
+		if !strings.Contains(errBuf.String(), "simulated speech failure") {
+			t.Errorf("stderr = %q, want stub error detail", errBuf.String())
+		}
+	})
 }
