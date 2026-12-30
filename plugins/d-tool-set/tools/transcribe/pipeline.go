@@ -262,6 +262,7 @@ func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) 
 			Start:   cfg.Range.Start,
 			End:     cfg.Range.End,
 			Lang:    cfg.Lang,
+			Backend: BackendWhisper,
 			Model:   cfg.ModelPath,
 		})
 		cache = FileCache{Dir: cfg.CacheDir}

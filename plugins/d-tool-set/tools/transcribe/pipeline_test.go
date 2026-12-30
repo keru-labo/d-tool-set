@@ -414,6 +414,7 @@ func TestPipelineCacheJSONRoundTripAndInvalidEntries(t *testing.T) {
 		Start:   cfg.Range.Start,
 		End:     cfg.Range.End,
 		Lang:    cfg.Lang,
+		Backend: BackendWhisper,
 		Model:   cfg.ModelPath,
 	})
 	cachePath := FileCache{Dir: cacheDir}.Path(key)

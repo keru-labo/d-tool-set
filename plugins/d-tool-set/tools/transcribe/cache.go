@@ -10,6 +10,20 @@ import (
 	"path/filepath"
 )
 
+type Backend string
+
+const (
+	BackendSpeech  Backend = "speech"
+	BackendWhisper Backend = "whisper"
+)
+
+const (
+	DefaultBackend     = BackendSpeech
+	DefaultSpeechModel = "haas-ja-v1.5"
+	DefaultSpeechCLI   = "speech"
+	DefaultWhisperCLI  = "whisper-cli"
+)
+
 type CacheKeyInput struct {
 	File    string   `json:"file"`
 	Size    int64    `json:"size"`
@@ -17,6 +31,7 @@ type CacheKeyInput struct {
 	Start   float64  `json:"start"`
 	End     *float64 `json:"end"`
 	Lang    string   `json:"lang"`
+	Backend Backend  `json:"backend"`
 	Model   string   `json:"model"`
 }
 
