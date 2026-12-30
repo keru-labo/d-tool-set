@@ -332,7 +332,7 @@ func TestPipelineWithFakeFFmpegVerifiesExactArgs(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runWithDeps(
 		context.Background(),
-		[]string{media, "--start", "10", "--end", "15", "--model", model, "--whisper-cli", fakeWhisper, "--cache-dir", cacheDir},
+		[]string{media, "--backend", "whisper", "--start", "10", "--end", "15", "--model", model, "--whisper-cli", fakeWhisper, "--cache-dir", cacheDir},
 		nil, deps, &stdout, &stderr,
 	)
 	if code != 0 {
@@ -365,7 +365,7 @@ func TestPipelineWithFakeFFmpegVerifiesExactArgs(t *testing.T) {
 	stderr.Reset()
 	code = runWithDeps(
 		context.Background(),
-		[]string{media, "--model", model, "--whisper-cli", fakeWhisper, "--cache-dir", cacheDir},
+		[]string{media, "--backend", "whisper", "--model", model, "--whisper-cli", fakeWhisper, "--cache-dir", cacheDir},
 		nil, deps, &stdout, &stderr,
 	)
 	if code != 0 {
@@ -500,6 +500,7 @@ func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
 		fx := newPipelineFixture(t, 0, true)
 		baseArgs := []string{
 			fx.media,
+			"--backend", "whisper",
 			"--start", "1",
 			"--end", "2.5",
 			"--model", fx.model,
@@ -559,6 +560,7 @@ func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
 		fx := newPipelineFixture(t, 0, false)
 		out := mustRunCLI(t, []string{
 			fx.media,
+			"--backend", "whisper",
 			"--start", "0.5",
 			"--model", fx.model,
 			"--whisper-cli", fx.whisper,
@@ -576,7 +578,7 @@ func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
 	t.Run("start_past_eof_fails_with_empty_stdout", func(t *testing.T) {
 		fx := newPipelineFixture(t, 0, false)
 		var out, errBuf bytes.Buffer
-		args := []string{fx.media, "--start", "10", "--model", fx.model, "--whisper-cli", fx.whisper, "--no-cache"}
+		args := []string{fx.media, "--backend", "whisper", "--start", "10", "--model", fx.model, "--whisper-cli", fx.whisper, "--no-cache"}
 		if code := run(args, nil, &out, &errBuf); code == 0 {
 			t.Fatalf("--start past EOF succeeded unexpectedly: stdout=%s", out.String())
 		}
@@ -591,7 +593,7 @@ func TestPipelineIntegrationRealFFmpegAndCache(t *testing.T) {
 	t.Run("failing_whisper_leaves_stdout_empty", func(t *testing.T) {
 		fx := newPipelineFixture(t, 2, false)
 		var out, errBuf bytes.Buffer
-		args := []string{fx.media, "--model", fx.model, "--whisper-cli", fx.whisper, "--no-cache"}
+		args := []string{fx.media, "--backend", "whisper", "--model", fx.model, "--whisper-cli", fx.whisper, "--no-cache"}
 		if code := run(args, nil, &out, &errBuf); code == 0 {
 			t.Fatalf("failing whisper-cli succeeded unexpectedly")
 		}

@@ -21,7 +21,11 @@ Options:
   --start T             Start timestamp in seconds or HH:MM:SS[.mmm] (default: 0)
   --end T               End timestamp in seconds or HH:MM:SS[.mmm] (default: EOF)
   --lang CODE           Language code (default: ja)
-  --model PATH          Whisper GGML model path (env: TRANSCRIBE_WHISPER_MODEL)
+  --backend NAME        ASR backend: speech or whisper (env: TRANSCRIBE_BACKEND, default: speech)
+  --model NAME|PATH     Model identifier or file path
+                        speech: catalog NAME[:TYPE] or .gguf path (env: TRANSCRIBE_SPEECH_MODEL, default: haas-ja-v1.5)
+                        whisper: GGML model path (env: TRANSCRIBE_WHISPER_MODEL, required)
+  --speech-cli PATH     speech.cpp binary path or name (env: TRANSCRIBE_SPEECH_CLI, default: speech)
   --whisper-cli PATH    whisper-cli binary path or name (env: TRANSCRIBE_WHISPER_CLI, default: whisper-cli)
   --cache-dir DIR       Cache directory (default: ~/.cache/d-tool-set/transcribe)
   --no-cache            Bypass cache read and write
@@ -189,7 +193,7 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("--lang must not be empty")
 	}
 
-	backend, err := parseBackend(backendStr, backendSet, getenv, BackendWhisper)
+	backend, err := parseBackend(backendStr, backendSet, getenv, DefaultBackend)
 	if err != nil {
 		return Config{}, err
 	}
