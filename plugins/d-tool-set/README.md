@@ -25,7 +25,7 @@ codex plugin marketplace add keru-labo/d-tool-set
 codex plugin add d-tool-set@d-tool-set
 ```
 
-After installing the plugin, build the companion CLI and configure `ffmpeg`, `whisper-cli`, and a Whisper model by following [tools/transcribe/README.md](tools/transcribe/README.md).
+After installing the plugin, install `ffmpeg` and `speech.cpp` (`speech`), then build the companion CLI by following [tools/transcribe/README.md](tools/transcribe/README.md). The CLI defaults to `speech.cpp` with `haas-ja-v1.5` and also supports `whisper.cpp` (`whisper-cli`) via `--backend whisper`.
 
 ## License
 
