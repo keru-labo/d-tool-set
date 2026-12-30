@@ -10,7 +10,7 @@
 - 既定バックエンド [speech.cpp](https://github.com/nyosegawa/speech.cpp)（`--backend speech`）は `speech` CLI を使い、常に `--vad silero-vad` を併用する。`--speech-cli`、`TRANSCRIBE_SPEECH_CLI`、`PATH` 上の `speech` の順に解決する。既定モデル `haas-ja-v1.5`（や他のカタログモデル）と `silero-vad` は初回実行時に `speech` が自動ダウンロードするためネットワーク接続が必要になる。ローカルの `.gguf` モデルファイルも `--model` で指定できる（この場合も `silero-vad` は事前取得または初回ダウンロードが必要）。
 - 予備バックエンド `whisper.cpp`（`--backend whisper`）は `whisper-cli` と GGML モデルファイル（例: `ggml-large-v3-turbo-q5_0.bin`）を使う。`whisper-cli` は `--whisper-cli`、`TRANSCRIBE_WHISPER_CLI`、`PATH` 上の `whisper-cli` の順に解決し、Linux では同じディレクトリを `LD_LIBRARY_PATH` へ補完して起動する。モデルは `--model` または `TRANSCRIBE_WHISPER_MODEL` で必須指定する。
 
-ビルドには Go 1.27 以上を使う。
+ビルドには Go 1.24 以上を使う。
 
 ## ビルド方法
 
