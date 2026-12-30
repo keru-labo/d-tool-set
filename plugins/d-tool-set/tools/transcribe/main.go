@@ -77,8 +77,12 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 		endStr        string
 		endSet        bool
 		lang          = "ja"
+		backendStr    string
+		backendSet    bool
 		model         string
 		modelSet      bool
+		speechCLI     string
+		speechCLISet  bool
 		whisperCLI    string
 		whisperCLISet bool
 		cacheDir      string
@@ -116,7 +120,7 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 			} else {
 				noCache = true
 			}
-		case "start", "end", "lang", "model", "whisper-cli", "cache-dir":
+		case "start", "end", "lang", "backend", "model", "speech-cli", "whisper-cli", "cache-dir":
 			if !hasEq {
 				if i+1 >= len(args) {
 					return Config{}, fmt.Errorf("flag --%s requires a value", name)
@@ -133,9 +137,15 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 				endSet = true
 			case "lang":
 				lang = val
+			case "backend":
+				backendStr = val
+				backendSet = true
 			case "model":
 				model = val
 				modelSet = true
+			case "speech-cli":
+				speechCLI = val
+				speechCLISet = true
 			case "whisper-cli":
 				whisperCLI = val
 				whisperCLISet = true
@@ -179,7 +189,23 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("--lang must not be empty")
 	}
 
-	absModel, whisperCLI, err := resolveWhisperConfig(model, modelSet, whisperCLI, whisperCLISet, getenv)
+	backend, err := parseBackend(backendStr, backendSet, getenv, BackendWhisper)
+	if err != nil {
+		return Config{}, err
+	}
+
+	var resolvedModel, resolvedCLI string
+	if backend == BackendSpeech {
+		if whisperCLISet {
+			return Config{}, fmt.Errorf("--whisper-cli cannot be used with --backend speech (use --backend whisper)")
+		}
+		resolvedModel, resolvedCLI, err = resolveSpeechConfig(model, modelSet, speechCLI, speechCLISet, getenv)
+	} else {
+		if speechCLISet {
+			return Config{}, fmt.Errorf("--speech-cli cannot be used with --backend whisper (use --backend speech)")
+		}
+		resolvedModel, resolvedCLI, err = resolveWhisperConfig(model, modelSet, whisperCLI, whisperCLISet, getenv)
+	}
 	if err != nil {
 		return Config{}, err
 	}
@@ -214,12 +240,70 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 			End:   endPtr,
 		},
 		Lang:     lang,
-		Backend:  BackendWhisper,
-		Model:    absModel,
-		CLI:      whisperCLI,
+		Backend:  backend,
+		Model:    resolvedModel,
+		CLI:      resolvedCLI,
 		CacheDir: cacheDir,
 		NoCache:  noCache,
 	}, nil
+}
+
+func parseBackend(flagVal string, flagSet bool, getenv func(string) string, defaultBackend Backend) (Backend, error) {
+	raw := flagVal
+	if !flagSet {
+		raw = strings.TrimSpace(getenv("TRANSCRIBE_BACKEND"))
+		if raw == "" {
+			return defaultBackend, nil
+		}
+	} else {
+		raw = strings.TrimSpace(raw)
+	}
+	b := Backend(raw)
+	if b != BackendSpeech && b != BackendWhisper {
+		return "", fmt.Errorf("invalid backend %q (must be %q or %q)", raw, BackendSpeech, BackendWhisper)
+	}
+	return b, nil
+}
+
+func resolveSpeechConfig(model string, modelSet bool, speechCLI string, speechCLISet bool, getenv func(string) string) (string, string, error) {
+	if !modelSet {
+		model = strings.TrimSpace(getenv("TRANSCRIBE_SPEECH_MODEL"))
+		if model == "" {
+			model = DefaultSpeechModel
+		}
+	} else {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return "", "", fmt.Errorf("--model must not be empty")
+		}
+	}
+	resolvedModel := model
+	if strings.HasSuffix(strings.ToLower(model), ".gguf") {
+		var err error
+		resolvedModel, err = resolvePath(model, "--model")
+		if err != nil {
+			return "", "", err
+		}
+		if err := requireRegularFile(resolvedModel, "model"); err != nil {
+			return "", "", err
+		}
+	}
+	if !speechCLISet {
+		speechCLI = strings.TrimSpace(getenv("TRANSCRIBE_SPEECH_CLI"))
+		if speechCLI == "" {
+			speechCLI = DefaultSpeechCLI
+		}
+	} else {
+		speechCLI = strings.TrimSpace(speechCLI)
+		if speechCLI == "" {
+			return "", "", fmt.Errorf("--speech-cli must not be empty")
+		}
+	}
+	resolvedCLI, err := expandHome(speechCLI)
+	if err != nil {
+		return "", "", fmt.Errorf("expand --speech-cli path: %w", err)
+	}
+	return resolvedModel, resolvedCLI, nil
 }
 
 func resolveWhisperConfig(model string, modelSet bool, whisperCLI string, whisperCLISet bool, getenv func(string) string) (string, string, error) {
