@@ -29,15 +29,15 @@ func TestParseConfigPositionsAndFlags(t *testing.T) {
 	}{
 		{
 			name: "positional_first",
-			args: []string{media, "--start", "10", "--end", "20.5", "--lang", "en", "--model", model, "--cache-dir", cacheDir},
+			args: []string{media, "--backend", "whisper", "--start", "10", "--end", "20.5", "--lang", "en", "--model", model, "--cache-dir", cacheDir},
 		},
 		{
 			name: "positional_last",
-			args: []string{"--start", "10", "--end", "20.5", "--lang", "en", "--model", model, "--cache-dir", cacheDir, media},
+			args: []string{"--backend", "whisper", "--start", "10", "--end", "20.5", "--lang", "en", "--model", model, "--cache-dir", cacheDir, media},
 		},
 		{
 			name: "positional_interleaved_with_equals",
-			args: []string{"--start=00:00:10", media, "--end=00:00:20.5", "--lang=en", "--model=" + model, "--cache-dir=" + cacheDir},
+			args: []string{"--backend=whisper", "--start=00:00:10", media, "--end=00:00:20.5", "--lang=en", "--model=" + model, "--cache-dir=" + cacheDir},
 		},
 	}
 
@@ -79,7 +79,7 @@ func TestParseConfigDoubleDashAndDefaults(t *testing.T) {
 
 	t.Chdir(dir)
 
-	cfg, err := parseConfig([]string{"--model", model, "--", "-weird.wav"}, nil)
+	cfg, err := parseConfig([]string{"--backend", "whisper", "--model", model, "--", "-weird.wav"}, nil)
 	if err != nil {
 		t.Fatalf("parseConfig error: %v", err)
 	}
@@ -107,6 +107,7 @@ func TestParseConfigEnvFallbackAndPrecedence(t *testing.T) {
 	flagModel := createDummyFile(t, dir, "flag-model.bin")
 
 	env := map[string]string{
+		"TRANSCRIBE_BACKEND":       "whisper",
 		"TRANSCRIBE_WHISPER_MODEL": envModel,
 		"TRANSCRIBE_WHISPER_CLI":   "/env/bin/whisper-cli",
 	}
@@ -151,9 +152,9 @@ func TestParseConfigErrors(t *testing.T) {
 		{"no_args", []string{}},
 		{"missing_media", []string{"--model", model}},
 		{"extra_positional", []string{media, media, "--model", model}},
-		{"missing_model", []string{media}},
-		{"missing_model_file", []string{media, "--model", filepath.Join(dir, "nope.bin")}},
-		{"model_is_dir", []string{media, "--model", subdir}},
+		{"missing_model", []string{media, "--backend", "whisper"}},
+		{"missing_model_file", []string{media, "--backend", "whisper", "--model", filepath.Join(dir, "nope.bin")}},
+		{"model_is_dir", []string{media, "--backend", "whisper", "--model", subdir}},
 		{"missing_media_file", []string{filepath.Join(dir, "nope.wav"), "--model", model}},
 		{"media_is_dir", []string{subdir, "--model", model}},
 		{"end_equals_start", []string{media, "--model", model, "--start", "10", "--end", "10"}},
