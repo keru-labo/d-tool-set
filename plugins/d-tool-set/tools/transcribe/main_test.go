@@ -144,6 +144,10 @@ func TestParseConfigErrors(t *testing.T) {
 	if err := os.Mkdir(subdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	ggufDir := filepath.Join(dir, "dir.gguf")
+	if err := os.Mkdir(ggufDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	cases := []struct {
 		name string
@@ -166,6 +170,16 @@ func TestParseConfigErrors(t *testing.T) {
 		{"missing_flag_value", []string{media, "--model"}},
 		{"empty_lang", []string{media, "--model", model, "--lang", ""}},
 		{"invalid_no_cache_bool", []string{media, "--model", model, "--no-cache=maybe"}},
+		{"unknown_backend_flag", []string{media, "--backend", "bogus"}},
+		{"empty_backend_flag", []string{media, "--backend", ""}},
+		{"speech_empty_model", []string{media, "--model", ""}},
+		{"speech_whitespace_model", []string{media, "--model", "   "}},
+		{"speech_missing_gguf", []string{media, "--model", filepath.Join(dir, "missing.gguf")}},
+		{"speech_gguf_is_dir", []string{media, "--model", ggufDir}},
+		{"speech_empty_cli", []string{media, "--speech-cli", ""}},
+		{"speech_conflicts_whisper_cli", []string{media, "--whisper-cli", "/usr/bin/whisper-cli"}},
+		{"whisper_empty_cli", []string{media, "--backend", "whisper", "--model", model, "--whisper-cli", ""}},
+		{"whisper_conflicts_speech_cli", []string{media, "--backend", "whisper", "--model", model, "--speech-cli", "/usr/bin/speech"}},
 	}
 
 	for _, tc := range cases {
@@ -187,8 +201,10 @@ func TestRunHelpAndFailureLeaveStdoutEmpty(t *testing.T) {
 		if stdout.Len() != 0 {
 			t.Errorf("%s wrote to stdout: %q", helpFlag, stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "Usage:") {
-			t.Errorf("%s stderr missing usage: %q", helpFlag, stderr.String())
+		for _, want := range []string{"Usage:", "--backend", "--model", "--speech-cli", "--whisper-cli"} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("%s stderr missing %q: %q", helpFlag, want, stderr.String())
+			}
 		}
 	}
 
@@ -280,4 +296,66 @@ func TestParseConfigSpeechModels(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestParseConfigSpeechEnvAndPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	media := createDummyFile(t, dir, "audio.wav")
+	gguf := createDummyFile(t, dir, "local.gguf")
+
+	env := map[string]string{
+		"TRANSCRIBE_BACKEND":      "speech",
+		"TRANSCRIBE_SPEECH_MODEL": "haas-ja-v1.5:q4_k",
+		"TRANSCRIBE_SPEECH_CLI":   "  /env/bin/speech  ",
+	}
+	getenv := func(k string) string { return env[k] }
+
+	cfg, err := parseConfig([]string{media}, getenv)
+	if err != nil {
+		t.Fatalf("env fallback error: %v", err)
+	}
+	if cfg.Backend != BackendSpeech || cfg.Model != "haas-ja-v1.5:q4_k" || cfg.CLI != "/env/bin/speech" {
+		t.Errorf("env config = (%q, %q, %q)", cfg.Backend, cfg.Model, cfg.CLI)
+	}
+
+	cfg2, err := parseConfig([]string{media, "--model", gguf, "--speech-cli", "/flag/speech"}, getenv)
+	if err != nil {
+		t.Fatalf("flag override error: %v", err)
+	}
+	if cfg2.Model != gguf || cfg2.CLI != "/flag/speech" {
+		t.Errorf("flag override = (%q, %q), want (%q, /flag/speech)", cfg2.Model, cfg2.CLI, gguf)
+	}
+
+	blank := func(string) string { return "   " }
+	cfg3, err := parseConfig([]string{media}, blank)
+	if err != nil {
+		t.Fatalf("blank env fallback error: %v", err)
+	}
+	if cfg3.Backend != BackendSpeech || cfg3.Model != DefaultSpeechModel || cfg3.CLI != DefaultSpeechCLI {
+		t.Errorf("blank env = (%q, %q, %q)", cfg3.Backend, cfg3.Model, cfg3.CLI)
+	}
+
+	whisperEnv := func(k string) string {
+		if k == "TRANSCRIBE_BACKEND" {
+			return "whisper"
+		}
+		return ""
+	}
+	cfg4, err := parseConfig([]string{media, "--backend", "speech"}, whisperEnv)
+	if err != nil {
+		t.Fatalf("flag backend override error: %v", err)
+	}
+	if cfg4.Backend != BackendSpeech || cfg4.Model != DefaultSpeechModel {
+		t.Errorf("backend override = (%q, %q)", cfg4.Backend, cfg4.Model)
+	}
+
+	badEnv := func(k string) string {
+		if k == "TRANSCRIBE_BACKEND" {
+			return "bogus"
+		}
+		return ""
+	}
+	if _, err := parseConfig([]string{media}, badEnv); err == nil {
+		t.Errorf("parseConfig with invalid TRANSCRIBE_BACKEND succeeded, want error")
+	}
 }
