@@ -235,11 +235,12 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 			Start: start,
 			End:   endPtr,
 		},
-		Lang:       lang,
-		ModelPath:  absModel,
-		WhisperCLI: whisperCLI,
-		CacheDir:   cacheDir,
-		NoCache:    noCache,
+		Lang:     lang,
+		Backend:  BackendWhisper,
+		Model:    absModel,
+		CLI:      whisperCLI,
+		CacheDir: cacheDir,
+		NoCache:  noCache,
 	}, nil
 }
 

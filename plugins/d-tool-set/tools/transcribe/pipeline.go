@@ -22,13 +22,14 @@ type TimeRange struct {
 }
 
 type Config struct {
-	MediaFile  string
-	Range      TimeRange
-	Lang       string
-	ModelPath  string
-	WhisperCLI string
-	CacheDir   string
-	NoCache    bool
+	MediaFile string
+	Range     TimeRange
+	Lang      string
+	Backend   Backend
+	Model     string
+	CLI       string
+	CacheDir  string
+	NoCache   bool
 }
 
 type Segment struct {
@@ -242,6 +243,12 @@ func RunWhisper(ctx context.Context, whisperCLI, modelPath, lang, wavPath, outPr
 }
 
 func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) {
+	switch cfg.Backend {
+	case BackendSpeech, BackendWhisper:
+	default:
+		return Result{}, fmt.Errorf("unsupported backend %q (expected %q or %q)", cfg.Backend, BackendSpeech, BackendWhisper)
+	}
+
 	info, err := os.Stat(cfg.MediaFile)
 	if err != nil {
 		return Result{}, fmt.Errorf("stat media file: %w", err)
@@ -262,8 +269,8 @@ func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) 
 			Start:   cfg.Range.Start,
 			End:     cfg.Range.End,
 			Lang:    cfg.Lang,
-			Backend: BackendWhisper,
-			Model:   cfg.ModelPath,
+			Backend: cfg.Backend,
+			Model:   cfg.Model,
 		})
 		cache = FileCache{Dir: cfg.CacheDir}
 		data, ok, err := cache.Load(key)
@@ -302,13 +309,23 @@ func Transcribe(ctx context.Context, cfg Config, deps ExecDeps) (Result, error) 
 		end = *cfg.Range.End
 	}
 
-	outPrefix := filepath.Join(tmpDir, "whisper")
-	raw, err := RunWhisper(ctx, cfg.WhisperCLI, cfg.ModelPath, cfg.Lang, wavPath, outPrefix)
-	if err != nil {
-		return Result{}, err
+	var res Result
+	switch cfg.Backend {
+	case BackendSpeech:
+		raw, err := RunSpeech(ctx, cfg.CLI, cfg.Model, cfg.Lang, wavPath)
+		if err != nil {
+			return Result{}, err
+		}
+		res = ConvertSpeechOutput(cfg.MediaFile, cfg.Range.Start, end, raw)
+	case BackendWhisper:
+		outPrefix := filepath.Join(tmpDir, "whisper")
+		raw, err := RunWhisper(ctx, cfg.CLI, cfg.Model, cfg.Lang, wavPath, outPrefix)
+		if err != nil {
+			return Result{}, err
+		}
+		res = ConvertWhisperOutput(cfg.MediaFile, cfg.Range.Start, end, raw)
 	}
 
-	res := ConvertWhisperOutput(cfg.MediaFile, cfg.Range.Start, end, raw)
 	if !cfg.NoCache {
 		data, err := json.Marshal(res)
 		if err != nil {

@@ -50,8 +50,8 @@ func TestParseConfigPositionsAndFlags(t *testing.T) {
 			if cfg.MediaFile != media {
 				t.Errorf("MediaFile = %q, want %q", cfg.MediaFile, media)
 			}
-			if cfg.ModelPath != model {
-				t.Errorf("ModelPath = %q, want %q", cfg.ModelPath, model)
+			if cfg.Model != model {
+				t.Errorf("Model = %q, want %q", cfg.Model, model)
 			}
 			if cfg.Range.Start != 10 {
 				t.Errorf("Start = %v, want 10", cfg.Range.Start)
@@ -62,8 +62,8 @@ func TestParseConfigPositionsAndFlags(t *testing.T) {
 			if cfg.Lang != "en" {
 				t.Errorf("Lang = %q, want en", cfg.Lang)
 			}
-			if cfg.WhisperCLI != "whisper-cli" {
-				t.Errorf("WhisperCLI = %q, want whisper-cli", cfg.WhisperCLI)
+			if cfg.CLI != "whisper-cli" {
+				t.Errorf("CLI = %q, want whisper-cli", cfg.CLI)
 			}
 			if cfg.CacheDir != cacheDir {
 				t.Errorf("CacheDir = %q, want %q", cfg.CacheDir, cacheDir)
@@ -116,22 +116,22 @@ func TestParseConfigEnvFallbackAndPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("env fallback parseConfig error: %v", err)
 	}
-	if cfg.ModelPath != envModel {
-		t.Errorf("ModelPath = %q, want %q", cfg.ModelPath, envModel)
+	if cfg.Model != envModel {
+		t.Errorf("Model = %q, want %q", cfg.Model, envModel)
 	}
-	if cfg.WhisperCLI != "/env/bin/whisper-cli" {
-		t.Errorf("WhisperCLI = %q, want /env/bin/whisper-cli", cfg.WhisperCLI)
+	if cfg.CLI != "/env/bin/whisper-cli" {
+		t.Errorf("CLI = %q, want /env/bin/whisper-cli", cfg.CLI)
 	}
 
 	cfg2, err := parseConfig([]string{media, "--model", flagModel, "--whisper-cli", "/flag/whisper-cli"}, getenv)
 	if err != nil {
 		t.Fatalf("flag override parseConfig error: %v", err)
 	}
-	if cfg2.ModelPath != flagModel {
-		t.Errorf("ModelPath = %q, want %q", cfg2.ModelPath, flagModel)
+	if cfg2.Model != flagModel {
+		t.Errorf("Model = %q, want %q", cfg2.Model, flagModel)
 	}
-	if cfg2.WhisperCLI != "/flag/whisper-cli" {
-		t.Errorf("WhisperCLI = %q, want /flag/whisper-cli", cfg2.WhisperCLI)
+	if cfg2.CLI != "/flag/whisper-cli" {
+		t.Errorf("CLI = %q, want /flag/whisper-cli", cfg2.CLI)
 	}
 }
 

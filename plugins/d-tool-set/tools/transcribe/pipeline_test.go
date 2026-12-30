@@ -387,12 +387,13 @@ func TestPipelineCacheJSONRoundTripAndInvalidEntries(t *testing.T) {
 	cacheDir := filepath.Join(fx.dir, "cache")
 	end := 3.0
 	cfg := Config{
-		MediaFile:  fx.media,
-		Range:      TimeRange{Start: 1.0, End: &end},
-		Lang:       "ja",
-		ModelPath:  fx.model,
-		WhisperCLI: fx.whisper,
-		CacheDir:   cacheDir,
+		MediaFile: fx.media,
+		Range:     TimeRange{Start: 1.0, End: &end},
+		Lang:      "ja",
+		Backend:   BackendWhisper,
+		Model:     fx.model,
+		CLI:       fx.whisper,
+		CacheDir:  cacheDir,
 	}
 
 	res1, err := Transcribe(context.Background(), cfg, deps)
@@ -414,8 +415,8 @@ func TestPipelineCacheJSONRoundTripAndInvalidEntries(t *testing.T) {
 		Start:   cfg.Range.Start,
 		End:     cfg.Range.End,
 		Lang:    cfg.Lang,
-		Backend: BackendWhisper,
-		Model:   cfg.ModelPath,
+		Backend: cfg.Backend,
+		Model:   cfg.Model,
 	})
 	cachePath := FileCache{Dir: cacheDir}.Path(key)
 	raw, err := os.ReadFile(cachePath)
