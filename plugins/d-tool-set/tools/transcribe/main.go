@@ -179,17 +179,8 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("--lang must not be empty")
 	}
 
-	if !modelSet {
-		model = getenv("TRANSCRIBE_WHISPER_MODEL")
-	}
-	if strings.TrimSpace(model) == "" {
-		return Config{}, fmt.Errorf("whisper model path is required (--model or TRANSCRIBE_WHISPER_MODEL)")
-	}
-	absModel, err := resolvePath(model, "--model")
+	absModel, whisperCLI, err := resolveWhisperConfig(model, modelSet, whisperCLI, whisperCLISet, getenv)
 	if err != nil {
-		return Config{}, err
-	}
-	if err := requireRegularFile(absModel, "model"); err != nil {
 		return Config{}, err
 	}
 
@@ -199,19 +190,6 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 	}
 	if err := requireRegularFile(absMedia, "media"); err != nil {
 		return Config{}, err
-	}
-
-	if !whisperCLISet {
-		whisperCLI = getenv("TRANSCRIBE_WHISPER_CLI")
-		if strings.TrimSpace(whisperCLI) == "" {
-			whisperCLI = "whisper-cli"
-		}
-	} else if strings.TrimSpace(whisperCLI) == "" {
-		return Config{}, fmt.Errorf("--whisper-cli must not be empty")
-	}
-	whisperCLI, err = expandHome(whisperCLI)
-	if err != nil {
-		return Config{}, fmt.Errorf("expand --whisper-cli path: %w", err)
 	}
 
 	if cacheDir == "" {
@@ -242,6 +220,36 @@ func parseConfig(args []string, getenv func(string) string) (Config, error) {
 		CacheDir: cacheDir,
 		NoCache:  noCache,
 	}, nil
+}
+
+func resolveWhisperConfig(model string, modelSet bool, whisperCLI string, whisperCLISet bool, getenv func(string) string) (string, string, error) {
+	if !modelSet {
+		model = getenv("TRANSCRIBE_WHISPER_MODEL")
+	}
+	if strings.TrimSpace(model) == "" {
+		return "", "", fmt.Errorf("whisper model path is required (--model or TRANSCRIBE_WHISPER_MODEL)")
+	}
+	absModel, err := resolvePath(model, "--model")
+	if err != nil {
+		return "", "", err
+	}
+	if err := requireRegularFile(absModel, "model"); err != nil {
+		return "", "", err
+	}
+
+	if !whisperCLISet {
+		whisperCLI = getenv("TRANSCRIBE_WHISPER_CLI")
+		if strings.TrimSpace(whisperCLI) == "" {
+			whisperCLI = DefaultWhisperCLI
+		}
+	} else if strings.TrimSpace(whisperCLI) == "" {
+		return "", "", fmt.Errorf("--whisper-cli must not be empty")
+	}
+	whisperCLI, err = expandHome(whisperCLI)
+	if err != nil {
+		return "", "", fmt.Errorf("expand --whisper-cli path: %w", err)
+	}
+	return absModel, whisperCLI, nil
 }
 
 func requireRegularFile(path, label string) error {
