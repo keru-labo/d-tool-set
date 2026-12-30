@@ -459,6 +459,101 @@ func TestPipelineWithFakeFFmpegVerifiesExactArgs(t *testing.T) {
 	}
 }
 
+func TestTranscribeRejectsUnsupportedBackend(t *testing.T) {
+	dir := t.TempDir()
+	media := filepath.Join(dir, "sample.wav")
+	writeTestWAV(t, media, 16000, 16000)
+	marker := filepath.Join(dir, "ffmpeg-ran")
+	fakeFFmpeg := filepath.Join(dir, "fake-ffmpeg")
+	script := fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 1\n", marker)
+	if err := os.WriteFile(fakeFFmpeg, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, backend := range []Backend{"", "unknown"} {
+		_, err := Transcribe(context.Background(), Config{
+			MediaFile: media,
+			Lang:      "ja",
+			Backend:   backend,
+			Model:     DefaultSpeechModel,
+			CLI:       DefaultSpeechCLI,
+			NoCache:   true,
+		}, ExecDeps{FFmpegBin: fakeFFmpeg})
+		if err == nil {
+			t.Errorf("Transcribe with backend %q succeeded, want error", backend)
+		}
+		if _, statErr := os.Stat(marker); statErr == nil {
+			t.Errorf("ffmpeg ran for invalid backend %q", backend)
+		}
+	}
+}
+
+func TestPipelineCacheSeparationAcrossBackendAndModel(t *testing.T) {
+	fx := newPipelineFixture(t, 0, true)
+	templateWAV := filepath.Join(fx.dir, "template-2s.wav")
+	writeTestWAV(t, templateWAV, 16000, 16000*2)
+	deps := ExecDeps{FFmpegBin: writeFakeFFmpegScript(t, fx.dir, "", templateWAV)}
+	cacheDir := filepath.Join(fx.dir, "cache")
+
+	speechCountFile := filepath.Join(fx.dir, "speech-count.txt")
+	fakeSpeech := writeFakeSpeechScript(t, fx.dir, "fake-speech", speechCountFile, "", "from speech", 0)
+
+	runJSON := func(args []string) Result {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := runWithDeps(context.Background(), args, nil, deps, &stdout, &stderr); code != 0 {
+			t.Fatalf("runWithDeps(%v) failed (code %d): %s", args, code, stderr.String())
+		}
+		var res Result
+		if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+			t.Fatalf("invalid JSON (%q): %v", stdout.String(), err)
+		}
+		return res
+	}
+
+	speechModelAArgs := []string{fx.media, "--start", "1", "--end", "2.5", "--speech-cli", fakeSpeech, "--cache-dir", cacheDir}
+	resSpeechA1 := runJSON(speechModelAArgs)
+	if resSpeechA1.Text != "from speech" {
+		t.Errorf("speech model A text = %q, want %q", resSpeechA1.Text, "from speech")
+	}
+	if got := readCount(t, speechCountFile); got != 1 {
+		t.Fatalf("speech count after model A run 1 = %d, want 1", got)
+	}
+
+	runJSON(speechModelAArgs)
+	if got := readCount(t, speechCountFile); got != 1 {
+		t.Fatalf("speech count after model A cache hit = %d, want 1", got)
+	}
+
+	speechModelBArgs := []string{fx.media, "--start", "1", "--end", "2.5", "--model", "haas-ja-v1.5:q4_k", "--speech-cli", fakeSpeech, "--cache-dir", cacheDir}
+	runJSON(speechModelBArgs)
+	if got := readCount(t, speechCountFile); got != 2 {
+		t.Fatalf("speech count after switching speech model = %d, want 2", got)
+	}
+
+	whisperArgs := []string{fx.media, "--backend", "whisper", "--start", "1", "--end", "2.5", "--model", fx.model, "--whisper-cli", fx.whisper, "--cache-dir", cacheDir}
+	resWhisper := runJSON(whisperArgs)
+	if resWhisper.Text != "言いたかった" {
+		t.Errorf("whisper text = %q, want %q", resWhisper.Text, "言いたかった")
+	}
+	if got := readCount(t, fx.countFile); got != 1 {
+		t.Fatalf("whisper count after backend switch = %d, want 1", got)
+	}
+	if got := readCount(t, speechCountFile); got != 2 {
+		t.Fatalf("speech count changed during whisper run = %d, want 2", got)
+	}
+
+	runJSON(whisperArgs)
+	if got := readCount(t, fx.countFile); got != 1 {
+		t.Fatalf("whisper count after cache hit = %d, want 1", got)
+	}
+
+	runJSON(speechModelAArgs)
+	if got := readCount(t, speechCountFile); got != 2 {
+		t.Fatalf("speech model A cache was evicted by other entries: count = %d, want 2", got)
+	}
+}
+
 func TestPipelineCacheJSONRoundTripAndInvalidEntries(t *testing.T) {
 	fx := newPipelineFixture(t, 0, true)
 	templateWAV := filepath.Join(fx.dir, "template-2s.wav")
