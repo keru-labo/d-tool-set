@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +21,8 @@ func TestComputeCacheKey(t *testing.T) {
 		Start:   10.5,
 		End:     floatPtr(25.0),
 		Lang:    "ja",
-		Model:   "/models/ggml-base.bin",
+		Backend: BackendSpeech,
+		Model:   DefaultSpeechModel,
 	}
 
 	k1 := ComputeCacheKey(base)
@@ -41,7 +45,8 @@ func TestComputeCacheKey(t *testing.T) {
 		{"end_value", func() CacheKeyInput { c := base; c.End = floatPtr(26.0); return c }()},
 		{"end_nil", func() CacheKeyInput { c := base; c.End = nil; return c }()},
 		{"lang", func() CacheKeyInput { c := base; c.Lang = "en"; return c }()},
-		{"model", func() CacheKeyInput { c := base; c.Model = "/models/ggml-large.bin"; return c }()},
+		{"backend", func() CacheKeyInput { c := base; c.Backend = BackendWhisper; return c }()},
+		{"model", func() CacheKeyInput { c := base; c.Model = "haas-ja-v1.5:q4_k"; return c }()},
 	}
 
 	for _, tc := range variants {
@@ -57,6 +62,50 @@ func TestComputeCacheKey(t *testing.T) {
 	endNil.End = nil
 	if ComputeCacheKey(endZero) == ComputeCacheKey(endNil) {
 		t.Errorf("End=0 and End=nil must produce distinct cache keys")
+	}
+}
+
+func TestComputeCacheKeyDiffersFromLegacy(t *testing.T) {
+	type legacyCacheKeyInput struct {
+		File    string   `json:"file"`
+		Size    int64    `json:"size"`
+		ModUnix int64    `json:"mod_unix_ns"`
+		Start   float64  `json:"start"`
+		End     *float64 `json:"end"`
+		Lang    string   `json:"lang"`
+		Model   string   `json:"model"`
+	}
+
+	legacy := legacyCacheKeyInput{
+		File:    "/media/clip.mp4",
+		Size:    1024,
+		ModUnix: 1700000000000000000,
+		Start:   10.5,
+		End:     floatPtr(25.0),
+		Lang:    "ja",
+		Model:   "/models/ggml-base.bin",
+	}
+	legacyJSON, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal legacy key input: %v", err)
+	}
+	sum := sha256.Sum256(legacyJSON)
+	legacyKey := hex.EncodeToString(sum[:])
+
+	for _, backend := range []Backend{"", BackendSpeech, BackendWhisper} {
+		got := ComputeCacheKey(CacheKeyInput{
+			File:    legacy.File,
+			Size:    legacy.Size,
+			ModUnix: legacy.ModUnix,
+			Start:   legacy.Start,
+			End:     legacy.End,
+			Lang:    legacy.Lang,
+			Backend: backend,
+			Model:   legacy.Model,
+		})
+		if got == legacyKey {
+			t.Errorf("ComputeCacheKey(backend=%q) matched legacy key %s", backend, legacyKey)
+		}
 	}
 }
 
