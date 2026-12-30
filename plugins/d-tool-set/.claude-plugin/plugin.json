@@ -15,6 +15,7 @@
     "computer-use",
     "video-editing",
     "transcription",
+    "speech.cpp",
     "whisper",
     "davinci-resolve",
     "agent-tools"
