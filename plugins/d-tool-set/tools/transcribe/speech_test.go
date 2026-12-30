@@ -130,4 +130,61 @@ exit 3
 			t.Errorf("error = %q, want stderr detail", err.Error())
 		}
 	})
+
+	t.Run("nonzero_exit_falls_back_to_stdout", func(t *testing.T) {
+		dir := t.TempDir()
+		scriptPath := filepath.Join(dir, "fake-speech-stdout-err")
+		script := `#!/bin/sh
+echo "stdout error detail"
+exit 1
+`
+		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := RunSpeech(context.Background(), scriptPath, DefaultSpeechModel, "ja", "/tmp/a.wav")
+		if err == nil {
+			t.Fatal("RunSpeech succeeded on exit 1, want error")
+		}
+		if !strings.Contains(err.Error(), "stdout error detail") {
+			t.Errorf("error = %q, want stdout fallback detail", err.Error())
+		}
+	})
+
+	t.Run("invalid_json_returns_error", func(t *testing.T) {
+		dir := t.TempDir()
+		scriptPath := filepath.Join(dir, "fake-speech-bad-json")
+		script := `#!/bin/sh
+echo "{not-valid-json"
+`
+		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := RunSpeech(context.Background(), scriptPath, DefaultSpeechModel, "ja", "/tmp/a.wav"); err == nil {
+			t.Fatal("RunSpeech succeeded on invalid JSON, want error")
+		}
+	})
+
+	t.Run("empty_stdout_returns_error", func(t *testing.T) {
+		dir := t.TempDir()
+		scriptPath := filepath.Join(dir, "fake-speech-empty")
+		script := `#!/bin/sh
+echo "only stderr logs" >&2
+`
+		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := RunSpeech(context.Background(), scriptPath, DefaultSpeechModel, "ja", "/tmp/a.wav"); err == nil {
+			t.Fatal("RunSpeech succeeded on empty stdout, want error")
+		}
+	})
+
+	t.Run("missing_binary_returns_error", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "does-not-exist")
+		if _, err := RunSpeech(context.Background(), missing, DefaultSpeechModel, "ja", "/tmp/a.wav"); err == nil {
+			t.Fatal("RunSpeech succeeded for missing binary, want error")
+		}
+	})
 }
