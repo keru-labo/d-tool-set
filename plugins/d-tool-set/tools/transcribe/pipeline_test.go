@@ -232,6 +232,47 @@ EOF
 	return scriptPath
 }
 
+func writeFakeSpeechScript(t *testing.T, dir, name, countFile, argsLog, text string, exitCode int) string {
+	t.Helper()
+	var countBlock string
+	if countFile != "" {
+		countBlock = fmt.Sprintf(`count_file=%q
+count=0
+if [ -f "$count_file" ]; then
+  count=$(cat "$count_file")
+fi
+count=$((count + 1))
+printf '%%s' "$count" > "$count_file"
+`, countFile)
+	}
+	var logLine string
+	if argsLog != "" {
+		logLine = fmt.Sprintf("printf '%%s\\n' \"$@\" > %q\n", argsLog)
+	}
+	if name == "" {
+		name = "fake-speech"
+	}
+	if text == "" {
+		text = "言いたかった"
+	}
+	scriptPath := filepath.Join(dir, name)
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+%s%secho "noisy speech stderr" >&2
+
+if [ %d -ne 0 ]; then
+  echo "simulated speech failure" >&2
+  exit %d
+fi
+
+printf '{"file":"audio.wav","text":"%s","stop":"complete","segments":[{"start":0.0,"end":0.38,"text":"言いた"},{"start":0.38,"end":1.2,"text":"かった"}]}\n'
+`, countBlock, logLine, exitCode, exitCode, text)
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake speech script: %v", err)
+	}
+	return scriptPath
+}
+
 func readCount(t *testing.T, countFile string) int {
 	t.Helper()
 	data, err := os.ReadFile(countFile)
@@ -376,6 +417,46 @@ func TestPipelineWithFakeFFmpegVerifiesExactArgs(t *testing.T) {
 		"-i", media,
 		"-vn", "-sn", "-dn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
 	})
+
+	speechArgsLog := filepath.Join(dir, "speech-args.txt")
+	fakeSpeech := writeFakeSpeechScript(t, dir, "fake-speech", "", speechArgsLog, "speech default text", 0)
+	stdout.Reset()
+	stderr.Reset()
+	code = runWithDeps(
+		context.Background(),
+		[]string{media, "--start", "10", "--end", "15", "--speech-cli", fakeSpeech, "--cache-dir", cacheDir},
+		nil, deps, &stdout, &stderr,
+	)
+	if code != 0 {
+		t.Fatalf("default speech runWithDeps failed (code %d): %s", code, stderr.String())
+	}
+	rawSpeechArgs, err := os.ReadFile(speechArgsLog)
+	if err != nil {
+		t.Fatalf("read speech args log: %v", err)
+	}
+	gotSpeechArgs := strings.Split(strings.TrimSpace(string(rawSpeechArgs)), "\n")
+	wantSpeechPrefix := []string{
+		"asr",
+		"--vad", "silero-vad",
+		"--timestamps",
+		"--format", "json",
+		"--language", "ja",
+		"--",
+		DefaultSpeechModel,
+	}
+	if len(gotSpeechArgs) != len(wantSpeechPrefix)+1 || !slices.Equal(gotSpeechArgs[:len(wantSpeechPrefix)], wantSpeechPrefix) {
+		t.Errorf("speech args = %q, want prefix %q + wav path", gotSpeechArgs, wantSpeechPrefix)
+	}
+	var speechRes Result
+	if err := json.Unmarshal(stdout.Bytes(), &speechRes); err != nil {
+		t.Fatalf("speech stdout is not valid JSON (%q): %v", stdout.String(), err)
+	}
+	if speechRes.File != media || speechRes.Start != 10 || speechRes.End != 15 || speechRes.Text != "speech default text" {
+		t.Errorf("unexpected speech result: %+v", speechRes)
+	}
+	if len(speechRes.Segments) != 2 || speechRes.Segments[0].Start != 10 || speechRes.Segments[0].End != 10.38 || speechRes.Segments[1].End != 11.2 {
+		t.Errorf("unexpected speech segments: %+v", speechRes.Segments)
+	}
 }
 
 func TestPipelineCacheJSONRoundTripAndInvalidEntries(t *testing.T) {
