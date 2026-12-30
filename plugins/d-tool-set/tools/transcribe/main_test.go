@@ -204,3 +204,80 @@ func TestRunHelpAndFailureLeaveStdoutEmpty(t *testing.T) {
 		t.Errorf("failure wrote nothing to stderr")
 	}
 }
+
+func TestParseConfigSpeechDefaults(t *testing.T) {
+	dir := t.TempDir()
+	dashMedia := createDummyFile(t, dir, "-weird.wav")
+
+	t.Chdir(dir)
+
+	cfg, err := parseConfig([]string{"--", "-weird.wav"}, nil)
+	if err != nil {
+		t.Fatalf("parseConfig error: %v", err)
+	}
+	if cfg.MediaFile != dashMedia {
+		t.Errorf("MediaFile = %q, want %q", cfg.MediaFile, dashMedia)
+	}
+	if cfg.Backend != BackendSpeech {
+		t.Errorf("default Backend = %q, want %q", cfg.Backend, BackendSpeech)
+	}
+	if cfg.Model != DefaultSpeechModel {
+		t.Errorf("default Model = %q, want %q", cfg.Model, DefaultSpeechModel)
+	}
+	if cfg.CLI != DefaultSpeechCLI {
+		t.Errorf("default CLI = %q, want %q", cfg.CLI, DefaultSpeechCLI)
+	}
+	if cfg.Lang != "ja" {
+		t.Errorf("default Lang = %q, want ja", cfg.Lang)
+	}
+	if cfg.Range.Start != 0 || cfg.Range.End != nil {
+		t.Errorf("default Range = %+v, want {0, nil}", cfg.Range)
+	}
+	if cfg.NoCache {
+		t.Errorf("default NoCache = true, want false")
+	}
+	if !strings.HasSuffix(cfg.CacheDir, filepath.Join(".cache", "d-tool-set", "transcribe")) {
+		t.Errorf("default CacheDir = %q, want suffix .cache/d-tool-set/transcribe", cfg.CacheDir)
+	}
+}
+
+func TestParseConfigSpeechModels(t *testing.T) {
+	dir := t.TempDir()
+	media := createDummyFile(t, dir, "audio.wav")
+	ggufLower := createDummyFile(t, dir, "local.gguf")
+	ggufUpper := createDummyFile(t, dir, "LOCAL.GGUF")
+
+	t.Run("catalog_names_pass_through", func(t *testing.T) {
+		for _, want := range []string{"haas-ja-v1.5:q4_k", "qwen3-asr-0.6b"} {
+			cfg, err := parseConfig([]string{media, "--model", "  " + want + "  "}, nil)
+			if err != nil {
+				t.Fatalf("parseConfig(--model %q) error: %v", want, err)
+			}
+			if cfg.Backend != BackendSpeech {
+				t.Errorf("Backend = %q, want %q", cfg.Backend, BackendSpeech)
+			}
+			if cfg.Model != want {
+				t.Errorf("Model = %q, want %q", cfg.Model, want)
+			}
+		}
+	})
+
+	t.Run("local_gguf_model_resolved_case_insensitive", func(t *testing.T) {
+		t.Chdir(dir)
+		for _, tc := range []struct {
+			arg  string
+			want string
+		}{
+			{"local.gguf", ggufLower},
+			{"LOCAL.GGUF", ggufUpper},
+		} {
+			cfg, err := parseConfig([]string{media, "--model", tc.arg}, nil)
+			if err != nil {
+				t.Fatalf("parseConfig(--model %q) error: %v", tc.arg, err)
+			}
+			if cfg.Model != tc.want {
+				t.Errorf("Model = %q, want %q", cfg.Model, tc.want)
+			}
+		}
+	})
+}
