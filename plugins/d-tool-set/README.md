@@ -7,6 +7,7 @@ Computer use gives an agent screenshots and GUI control, but no way to hear audi
 - Skill instructions: [skills/transcribe/SKILL.md](skills/transcribe/SKILL.md)
 - Companion CLI build and usage: [tools/transcribe/README.md](tools/transcribe/README.md)
 - Find the speech tracks, plan silence cuts, and apply them to a duplicate Resolve timeline: [skills/resolve-cut-silence/SKILL.md](skills/resolve-cut-silence/SKILL.md)
+- Check publication risks and viewer experience in recorded gameplay: [skills/review-gameplay-publication/SKILL.md](skills/review-gameplay-publication/SKILL.md)
 
 ## Installation
 
