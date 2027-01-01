@@ -11,6 +11,7 @@ computer use エージェントは画面（目）と GUI 操作（手）を持�
 | 要素 | パス | 役割 |
 | --- | --- | --- |
 | プラグイン `d-tool-set` | [plugins/d-tool-set/README.md](plugins/d-tool-set/README.md) | Claude Code・Codex 向けの配布パッケージ |
+| スキル `d-mode` | [plugins/d-tool-set/skills/d-mode/SKILL.md](plugins/d-tool-set/skills/d-mode/SKILL.md) | 動画の分析・編集・公開前チェックを依頼に合う工程で進める入口 |
 | スキル `d-transcribe` | [plugins/d-tool-set/skills/d-transcribe/SKILL.md](plugins/d-tool-set/skills/d-transcribe/SKILL.md) | 指定区間の音声をタイムスタンプ付きで文字起こしする手順 |
 | スキル `d-analyze-video-timeline` | [plugins/d-tool-set/skills/d-analyze-video-timeline/SKILL.md](plugins/d-tool-set/skills/d-analyze-video-timeline/SKILL.md) | 動画を章と時刻付きイベントに整理し、進行を可視化する手順 |
 | スキル `d-resolve-cut-silence` | [plugins/d-tool-set/skills/d-resolve-cut-silence/SKILL.md](plugins/d-tool-set/skills/d-resolve-cut-silence/SKILL.md) | 発話を拾う音源を確認し、無音区間の候補を出して DaVinci Resolve の複製を間詰めする手順 |
