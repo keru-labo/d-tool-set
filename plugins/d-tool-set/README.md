@@ -8,6 +8,7 @@ Computer use gives an agent screenshots and GUI control, but no way to hear audi
 - Organize video chapters and events in a visual timeline: [skills/analyze-video-timeline/SKILL.md](skills/analyze-video-timeline/SKILL.md)
 - Companion CLI build and usage: [tools/transcribe/README.md](tools/transcribe/README.md)
 - Find the speech tracks, plan silence cuts, and apply them to a duplicate Resolve timeline: [skills/resolve-cut-silence/SKILL.md](skills/resolve-cut-silence/SKILL.md)
+- Add an opening or end card while keeping the Resolve timeline in sync: [skills/resolve-add-op-endcard/SKILL.md](skills/resolve-add-op-endcard/SKILL.md)
 - Check publication risks and viewer experience in recorded gameplay: [skills/review-gameplay-publication/SKILL.md](skills/review-gameplay-publication/SKILL.md)
 
 ## Installation
