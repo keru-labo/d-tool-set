@@ -1,5 +1,5 @@
 ---
-name: resolve-add-op-endcard
+name: d-resolve-add-op-endcard
 description: DaVinci ResolveのタイムラインにOP・オープニングを先頭、エンドカード・終了画面を末尾へ追加する。映像はV1、素材に音声があればA1に置き、本編の同期を保つ。
 ---
 

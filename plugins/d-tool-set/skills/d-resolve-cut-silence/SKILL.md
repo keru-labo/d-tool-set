@@ -1,5 +1,5 @@
 ---
-name: resolve-cut-silence
+name: d-resolve-cut-silence
 description: DaVinci Resolve の実況・対談などで、発話を拾う音源を特定し、全員が無音の区間を間詰めする。録画だけの無音解析やカット候補一覧にも使う。
 ---
 

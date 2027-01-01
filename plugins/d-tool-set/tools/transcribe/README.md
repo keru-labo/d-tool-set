@@ -35,7 +35,7 @@ go build .
 
 実行ファイル `./transcribe`（Windows では `.\transcribe.exe`）が生成される。
 
-- スキル（`plugins/d-tool-set/skills/transcribe/SKILL.md`）は `PATH` 上の `transcribe` またはスキル相対の `../../tools/transcribe/transcribe` を参照する。上のディレクトリでそのまま `go build .` すれば相対パスと一致するため、macOS / Linux では追加配置なしで動く。
+- `d-transcribe` スキル（`plugins/d-tool-set/skills/d-transcribe/SKILL.md`）は `PATH` 上の `transcribe` またはスキル相対の `../../tools/transcribe/transcribe` を参照する。上のディレクトリでそのまま `go build .` すれば相対パスと一致するため、macOS / Linux では追加配置なしで動く。
 - プラグインのインストール先と別の作業ディレクトリでビルドした場合や、どの場所からも `transcribe` で呼びたい場合は、生成されたバイナリを `PATH` 上のディレクトリ（例: `~/.local/bin`）へ置く。
 
 ### Windows での注意
