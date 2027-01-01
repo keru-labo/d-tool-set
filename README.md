@@ -11,10 +11,11 @@ computer use エージェントは画面（目）と GUI 操作（手）を持�
 | 要素 | パス | 役割 |
 | --- | --- | --- |
 | プラグイン `d-tool-set` | [plugins/d-tool-set/README.md](plugins/d-tool-set/README.md) | Claude Code・Codex 向けの配布パッケージ |
-| スキル `transcribe` | [plugins/d-tool-set/skills/transcribe/SKILL.md](plugins/d-tool-set/skills/transcribe/SKILL.md) | 指定区間の音声をタイムスタンプ付きで文字起こしする手順 |
-| スキル `resolve-cut-silence` | [plugins/d-tool-set/skills/resolve-cut-silence/SKILL.md](plugins/d-tool-set/skills/resolve-cut-silence/SKILL.md) | 発話を拾う音源を確認し、無音区間の候補を出して DaVinci Resolve の複製を間詰めする手順 |
-| スキル `resolve-add-op-endcard` | [plugins/d-tool-set/skills/resolve-add-op-endcard/SKILL.md](plugins/d-tool-set/skills/resolve-add-op-endcard/SKILL.md) | 本編の同期を保ったままResolveでOPとエンドカードを追加する手順 |
-| スキル `review-gameplay-publication` | [plugins/d-tool-set/skills/review-gameplay-publication/SKILL.md](plugins/d-tool-set/skills/review-gameplay-publication/SKILL.md) | ゲーム実況の公開可否と視聴者目線の見やすさを確認し、修正案を時刻付きで示す手順 |
+| スキル `d-transcribe` | [plugins/d-tool-set/skills/d-transcribe/SKILL.md](plugins/d-tool-set/skills/d-transcribe/SKILL.md) | 指定区間の音声をタイムスタンプ付きで文字起こしする手順 |
+| スキル `d-analyze-video-timeline` | [plugins/d-tool-set/skills/d-analyze-video-timeline/SKILL.md](plugins/d-tool-set/skills/d-analyze-video-timeline/SKILL.md) | 動画を章と時刻付きイベントに整理し、進行を可視化する手順 |
+| スキル `d-resolve-cut-silence` | [plugins/d-tool-set/skills/d-resolve-cut-silence/SKILL.md](plugins/d-tool-set/skills/d-resolve-cut-silence/SKILL.md) | 発話を拾う音源を確認し、無音区間の候補を出して DaVinci Resolve の複製を間詰めする手順 |
+| スキル `d-resolve-add-op-endcard` | [plugins/d-tool-set/skills/d-resolve-add-op-endcard/SKILL.md](plugins/d-tool-set/skills/d-resolve-add-op-endcard/SKILL.md) | 本編の同期を保ったままResolveでOPとエンドカードを追加する手順 |
+| スキル `d-review-gameplay-publication` | [plugins/d-tool-set/skills/d-review-gameplay-publication/SKILL.md](plugins/d-tool-set/skills/d-review-gameplay-publication/SKILL.md) | ゲーム実況の公開可否と視聴者目線の見やすさを確認し、修正案を時刻付きで示す手順 |
 | 補助 CLI `transcribe` | [plugins/d-tool-set/tools/transcribe/README.md](plugins/d-tool-set/tools/transcribe/README.md) | `ffmpeg` と `speech.cpp`（または `whisper.cpp`）で区間文字起こし JSON を返す Go 製 CLI |
 
 ## 導入手順

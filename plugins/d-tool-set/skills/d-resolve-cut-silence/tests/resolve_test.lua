@@ -1,5 +1,5 @@
 -- Run from the repository root with Lua 5.1 or later.
-local scripts = "plugins/d-tool-set/skills/resolve-cut-silence/scripts/"
+local scripts = "plugins/d-tool-set/skills/d-resolve-cut-silence/scripts/"
 local function read(name)
     local file = assert(io.open(scripts .. name, "r"))
     local content = file:read("*a")

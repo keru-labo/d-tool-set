@@ -4,12 +4,12 @@ Range-scoped audio transcription for computer-use editing agents.
 
 Computer use gives an agent screenshots and GUI control, but no way to hear audio. When an editing decision depends on spoken words, this plugin transcribes only the target range as timestamped text. The agent avoids guessing from the screen or transcribing whole files.
 
-- Skill instructions: [skills/transcribe/SKILL.md](skills/transcribe/SKILL.md)
-- Organize video chapters and events in a visual timeline: [skills/analyze-video-timeline/SKILL.md](skills/analyze-video-timeline/SKILL.md)
+- Transcribe a time range: [d-transcribe](skills/d-transcribe/SKILL.md)
+- Organize video chapters and events in a visual timeline: [d-analyze-video-timeline](skills/d-analyze-video-timeline/SKILL.md)
 - Companion CLI build and usage: [tools/transcribe/README.md](tools/transcribe/README.md)
-- Find the speech tracks, plan silence cuts, and apply them to a duplicate Resolve timeline: [skills/resolve-cut-silence/SKILL.md](skills/resolve-cut-silence/SKILL.md)
-- Add an opening or end card while keeping the Resolve timeline in sync: [skills/resolve-add-op-endcard/SKILL.md](skills/resolve-add-op-endcard/SKILL.md)
-- Check publication risks and viewer experience in recorded gameplay: [skills/review-gameplay-publication/SKILL.md](skills/review-gameplay-publication/SKILL.md)
+- Find the speech tracks, plan silence cuts, and apply them to a duplicate Resolve timeline: [d-resolve-cut-silence](skills/d-resolve-cut-silence/SKILL.md)
+- Add an opening or end card while keeping the Resolve timeline in sync: [d-resolve-add-op-endcard](skills/d-resolve-add-op-endcard/SKILL.md)
+- Check publication risks and viewer experience in recorded gameplay: [d-review-gameplay-publication](skills/d-review-gameplay-publication/SKILL.md)
 
 ## Installation
 
@@ -53,7 +53,7 @@ cd plugins/d-tool-set/tools/transcribe
 go build .
 ```
 
-The command creates `./transcribe` (`.\transcribe.exe` on Windows). The skill resolves `transcribe` from `PATH` or from `../../tools/transcribe/transcribe` relative to `skills/transcribe/SKILL.md`. On macOS and Linux, building inside the installed plugin's `tools/transcribe` directory matches that relative path. On Windows, or when building from a separate checkout, add the binary directory to `PATH`.
+The command creates `./transcribe` (`.\transcribe.exe` on Windows). The `d-transcribe` skill resolves `transcribe` from `PATH` or from `../../tools/transcribe/transcribe` relative to `skills/d-transcribe/SKILL.md`. On macOS and Linux, building inside the installed plugin's `tools/transcribe` directory matches that relative path. On Windows, or when building from a separate checkout, add the binary directory to `PATH`.
 
 ### 4. Verify the installation
 
@@ -81,7 +81,7 @@ For CLI options, caching, Windows notes, and `whisper.cpp` (`--backend whisper`)
 Run from the repository root with Lua 5.1 or later. The tests use a mock Resolve API.
 
 ```sh
-lua plugins/d-tool-set/skills/resolve-cut-silence/tests/resolve_test.lua
+lua plugins/d-tool-set/skills/d-resolve-cut-silence/tests/resolve_test.lua
 ```
 
 ## License
