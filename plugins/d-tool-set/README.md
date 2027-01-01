@@ -1,8 +1,10 @@
 # d-tool-set
 
-Range-scoped audio transcription for computer-use editing agents.
+Video analysis, editing, and publication review for computer-use agents.
 
 Computer use gives an agent screenshots and GUI control, but no way to hear audio. When an editing decision depends on spoken words, this plugin transcribes only the target range as timestamped text. The agent avoids guessing from the screen or transcribing whole files.
+
+Start with [d-mode](skills/d-mode/SKILL.md) for a multi-step task, such as `$d-mode この実況を公開用に整えて。見せ場と作戦の会話は残して。` It selects the relevant steps and loads their skills as needed, following the workflow approach in the [pstack guide](https://github.com/cursor/plugins/blob/main/pstack/docs/guide/02-poteto-mode.md).
 
 - Transcribe a time range: [d-transcribe](skills/d-transcribe/SKILL.md)
 - Organize video chapters and events in a visual timeline: [d-analyze-video-timeline](skills/d-analyze-video-timeline/SKILL.md)
