@@ -5,6 +5,7 @@ Range-scoped audio transcription for computer-use editing agents.
 Computer use gives an agent screenshots and GUI control, but no way to hear audio. When an editing decision depends on spoken words, this plugin transcribes only the target range as timestamped text. The agent avoids guessing from the screen or transcribing whole files.
 
 - Skill instructions: [skills/transcribe/SKILL.md](skills/transcribe/SKILL.md)
+- Organize video chapters and events in a visual timeline: [skills/analyze-video-timeline/SKILL.md](skills/analyze-video-timeline/SKILL.md)
 - Companion CLI build and usage: [tools/transcribe/README.md](tools/transcribe/README.md)
 - Find the speech tracks, plan silence cuts, and apply them to a duplicate Resolve timeline: [skills/resolve-cut-silence/SKILL.md](skills/resolve-cut-silence/SKILL.md)
 
