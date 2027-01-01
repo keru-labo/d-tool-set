@@ -73,6 +73,14 @@ On Windows (PowerShell), replace `/tmp/transcribe-check.wav` with `$env:TEMP\tra
 
 For CLI options, caching, Windows notes, and `whisper.cpp` (`--backend whisper`), see [tools/transcribe/README.md](tools/transcribe/README.md).
 
+## Resolve Lua tests
+
+Run from the repository root with Lua 5.1 or later. The tests use a mock Resolve API.
+
+```sh
+lua plugins/d-tool-set/skills/resolve-cut-silence/tests/resolve_test.lua
+```
+
 ## License
 
 [MIT](LICENSE)
