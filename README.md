@@ -12,6 +12,7 @@ computer use エージェントは画面（目）と GUI 操作（手）を持�
 | --- | --- | --- |
 | プラグイン `d-tool-set` | [plugins/d-tool-set/README.md](plugins/d-tool-set/README.md) | Claude Code・Codex 向けの配布パッケージ |
 | スキル `transcribe` | [plugins/d-tool-set/skills/transcribe/SKILL.md](plugins/d-tool-set/skills/transcribe/SKILL.md) | 指定区間の音声をタイムスタンプ付きで文字起こしする手順 |
+| スキル `resolve-cut-silence` | [plugins/d-tool-set/skills/resolve-cut-silence/SKILL.md](plugins/d-tool-set/skills/resolve-cut-silence/SKILL.md) | 発話を拾う音源を確認し、無音区間の候補を出して DaVinci Resolve の複製を間詰めする手順 |
 | 補助 CLI `transcribe` | [plugins/d-tool-set/tools/transcribe/README.md](plugins/d-tool-set/tools/transcribe/README.md) | `ffmpeg` と `speech.cpp`（または `whisper.cpp`）で区間文字起こし JSON を返す Go 製 CLI |
 
 ## 導入手順
